@@ -71,19 +71,19 @@ fn main() -> Result<()> {
 
     for (seg_ord, seg) in segments.iter().enumerate() {
         let ff = seg.fast_fields();
-        let death = ff.u64("death_ah").context("missing fast field death_ah")?;
+        let death = ff.i64("death_ah").context("missing fast field death_ah")?;
         let text = ff.u64("text_id").context("missing fast field text_id")?;
         let part = ff.u64("part_index").context("missing fast field part_index")?;
         let page = ff.u64("page_id").context("missing fast field page_id")?;
 
-        let mut prev: Option<(u64, u64, u64, u64)> = None;
+        let mut prev: Option<(i64, u64, u64, u64)> = None;
         for doc in 0..seg.max_doc() {
             if seg.is_deleted(doc) {
                 deleted += 1;
                 continue;
             }
-            let d = death.first(doc).unwrap_or(u64::MAX);
-            if d == u64::MAX {
+            let d = death.first(doc).unwrap_or(i64::MAX);
+            if d == i64::MAX {
                 null_death += 1;
             }
             let key = (

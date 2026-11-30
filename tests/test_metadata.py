@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Seeding metadata.xlsx from the source tables, and the build's check of it."""
+"""Seeding the books table from the source tables, and the build's check of it."""
 import json
 import os
 import subprocess
@@ -40,7 +40,7 @@ def test_new_master_numbers_books_and_groups_authors():
     assert list(m["id"]) == ["1", "2", "3"]
     assert m["author_id"][0] == m["author_id"][1] != m["author_id"][2]
     assert list(m["in_corpus"]) == ["1", "1", "1"]
-    assert m["century_ah"][0] == "4" and m["century_ah"][2] == ""
+    assert m["century_ah"][0] == "3" and m["century_ah"][2] == "", "201 to 300 is century 3, as the build counts"
     assert (m["genre_id"] == "").all(), "genre is left for the user"
 
 
@@ -108,7 +108,7 @@ def test_settings_reads_the_config_named_by_the_environment():
     code = "import settings; print(settings.DATA.as_posix(), settings.METADATA.name, settings.SHAMELA_APP.as_posix(), settings.AHLBAYT_APP)"
     out = subprocess.run([sys.executable, "-c", code], cwd=ROOT / "scripts", capture_output=True, text=True,
                          env=os.environ | {"KASHSHAF_CONFIG": str(cfg)}).stdout.split()
-    assert out == ["D:/elsewhere", "metadata.xlsx", "D:/shamela4", "None"], out
+    assert out == ["D:/elsewhere", "books.tsv", "D:/shamela4", "None"], out
 
 
 def main() -> int:

@@ -4,7 +4,7 @@
     python extract/fetch_openiti.py --uris 0630IbnCunayn.Diwan.JK007597-ara1
     python extract/fetch_openiti.py --uri-file my_texts.txt     # one URI per line
     python extract/fetch_openiti.py --master                     # every in-corpus OpenITI
-                                                                 # row of metadata.xlsx
+                                                                 # row of books.tsv
                                                                  # with no raw file yet
 """
 import argparse
@@ -93,7 +93,8 @@ def get_text(version_uri: str, paths: dict[str, str]) -> tuple[bytes, str] | Non
 def master_uris() -> list[str]:
     import pandas as pd
 
-    m = pd.read_excel(METADATA, dtype=str, keep_default_na=False)
+    from metadata_tables import read_table
+    m = read_table(METADATA, dtype=str, keep_default_na=False)
     return list(m[(m["corpus"] == "openiti") & (m["in_corpus"] == "1")]["original_id"])
 
 
@@ -101,7 +102,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--uris", nargs="+", help="version URIs to fetch")
     ap.add_argument("--uri-file", type=Path, help="a file with one version URI per line")
-    ap.add_argument("--master", action="store_true", help="every in-corpus OpenITI row of metadata/metadata.xlsx")
+    ap.add_argument("--master", action="store_true", help="every in-corpus OpenITI row of metadata/books.tsv")
     ap.add_argument("--out", type=Path, default=DATA / "raw/openiti")
     ap.add_argument("--sleep", type=float, default=0.15, help="pause between requests")
     args = ap.parse_args()

@@ -18,13 +18,14 @@ from typing import Optional
 import pandas as pd
 
 from settings import DATA, METADATA
+from metadata_tables import read_table
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = DATA
 BOOKS_DIR = DATA / "processed"
 CORPUS_DB_PATH = DATA / "corpus.db"
 METADATA_DB_PATH = DATA / "metadata.db"
-METADATA_XLSX_PATH = METADATA
+METADATA_PATH = METADATA
 
 
 def set_data_dir(data_dir: Path) -> None:
@@ -39,11 +40,12 @@ def set_data_dir(data_dir: Path) -> None:
 REPORT_INTERVAL = 2.0
 PAGE_BATCH_SIZE = 500
 COMMIT_INTERVAL = 5000
-# db_info.schema_version: 1 original, 2 `parts`, 3 encoding + token_codec, 4 triples.
+# db_info.schema_version: 1 original, 2 `parts`, 3 encoding + token_codec, 4 triples,
+# 5 token_definitions.source_id.
 # Read from what a database holds, never stamped: the writers run in no fixed order.
 SCHEMA_VERSION = 3
 
-# metadata.db is pinned: its layout has not changed since `parts`.
+# metadata.db keeps its own number: readers take new columns by name.
 METADATA_SCHEMA_VERSION = 4
 
 
@@ -62,12 +64,19 @@ def _has_column(conn, table: str, column: str) -> bool:
 def corpus_schema_version(conn) -> int:
     """What this corpus.db actually is, from its tables."""
     if _has_table(conn, "triples") and _has_column(conn, "token_definitions", "triple_id"):
-        return 4
+        return 5 if _has_column(conn, "token_definitions", "source_id") else 4
     if _has_column(conn, "page_tokens", "encoding") and _has_table(conn, "token_codec"):
         return 3
     if _has_table(conn, "page_tokens"):
         return 2
     return 1
+
+# Where a token's analysis came from: the JSONL token's `src`, absent for the
+# morphology database itself. The ids are fixed; the app reads them.
+SOURCES = {None: 0, "override": 1, "derived": 2, "supplement": 3, "name": 4, "guess": 5, "rule": 6,
+           "respelt": 7, "clitic": 8, "unattested": 9}
+SOURCE_NAMES = {0: "lexicon", 1: "override", 2: "derived", 3: "supplement", 4: "name", 5: "guess", 6: "rule",
+                7: "respelt", 8: "clitic", 9: "unattested"}
 
 ENCODING_RAW_U32 = 1
 ENCODING_RANK_VARINT_ZSTD = 2
@@ -112,6 +121,24 @@ CREATE TABLE IF NOT EXISTS clitic_sets (
     clitics     TEXT UNIQUE NOT NULL
 );
 
+-- Readings (a lemma and its root) that scored as high as the one stored, counted while
+-- books are written (root id 0: no root). `--build-triples` turns it into triple_alts.
+CREATE TABLE IF NOT EXISTS alt_reading_counts (
+    surface      TEXT NOT NULL,
+    lemma_id     INTEGER NOT NULL,
+    root_id      INTEGER NOT NULL,
+    alt_lemma_id INTEGER NOT NULL,
+    alt_root_id  INTEGER NOT NULL,
+    tokens       INTEGER NOT NULL,
+    share_sum    REAL NOT NULL,
+    PRIMARY KEY (surface, lemma_id, root_id, alt_lemma_id, alt_root_id)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS sources (
+    id      INTEGER PRIMARY KEY,
+    source  TEXT UNIQUE NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS token_definitions (
     id              INTEGER PRIMARY KEY,
     surface         TEXT NOT NULL,
@@ -120,7 +147,8 @@ CREATE TABLE IF NOT EXISTS token_definitions (
     pos_id          INTEGER NOT NULL,
     feature_set_id  INTEGER NOT NULL,
     clitic_set_id   INTEGER NOT NULL,
-    UNIQUE(surface, lemma_id, root_id, pos_id, feature_set_id, clitic_set_id)
+    source_id       INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(surface, lemma_id, root_id, pos_id, feature_set_id, clitic_set_id, source_id)
 );
 
 CREATE TABLE IF NOT EXISTS page_tokens (
@@ -188,8 +216,35 @@ CREATE TABLE IF NOT EXISTS books (
     author_meta            TEXT,
     metadata_json TEXT,
     citation_json          TEXT,
-    in_corpus              INTEGER DEFAULT 1
+    in_corpus              INTEGER DEFAULT 1,
+    author_canonical_key   TEXT,
+    pagination_basis       TEXT,
+    citation_arabic        TEXT
 );
+
+-- One row a person, whatever author ids the sources gave them; book_persons says who
+-- wrote a book (`author`) and whose work it is built on (`original_author`).
+CREATE TABLE IF NOT EXISTS persons (
+    id              INTEGER PRIMARY KEY,
+    canonical_key   TEXT UNIQUE NOT NULL,
+    name_ar         TEXT,
+    name_ar_short   TEXT,
+    name_lat_short  TEXT,
+    name_lat_full   TEXT,
+    death_ah        INTEGER,
+    death_uncertain INTEGER,
+    flags           TEXT,
+    author_ids      TEXT
+);
+
+CREATE TABLE IF NOT EXISTS book_persons (
+    book_id    INTEGER NOT NULL REFERENCES books(id),
+    person_id  INTEGER NOT NULL REFERENCES persons(id),
+    role       TEXT NOT NULL,
+    position   INTEGER NOT NULL,
+    PRIMARY KEY (book_id, role, position)
+);
+CREATE INDEX IF NOT EXISTS idx_book_persons_person ON book_persons(person_id);
 
 CREATE TABLE IF NOT EXISTS db_info (
     corpus_version  TEXT NOT NULL,
@@ -228,6 +283,16 @@ def _ensure_parts_column(meta_conn: sqlite3.Connection) -> None:
         cursor.execute(
             "ALTER TABLE books ADD COLUMN citation_json TEXT"
         )
+
+    for column in ('author_canonical_key', 'pagination_basis', 'citation_arabic'):
+        if column not in cols:
+            print(f"  Migrating: adding `{column}` column...")
+            cursor.execute(f"ALTER TABLE books ADD COLUMN {column} TEXT")
+
+    cursor.execute("PRAGMA table_info(persons)")
+    if 'name_ar_short' not in {row[1] for row in cursor.fetchall()}:
+        print("  Migrating: adding `name_ar_short` column to persons...")
+        cursor.execute("ALTER TABLE persons ADD COLUMN name_ar_short TEXT")
 
     meta_conn.commit()
 
@@ -271,18 +336,18 @@ def _write_db_info(
 
 
 def load_metadata(meta_conn: sqlite3.Connection, version: str):
-    """Load books, authors and genres from metadata.xlsx into metadata.db."""
+    """Load books, authors and genres from books.tsv into metadata.db."""
     cursor = meta_conn.cursor()
 
-    print(f"Loading metadata from {METADATA_XLSX_PATH.name} into metadata.db...")
-    df_books = pd.read_excel(METADATA_XLSX_PATH)
+    print(f"Loading metadata from {METADATA_PATH.name} into metadata.db...")
+    df_books = read_table(METADATA_PATH)
 
     for table, id_col, name_col, out_col in (("authors", "author_id", "author_name", "author"),
                                              ("genres", "genre_id", "genre", "genre")):
         pairs = df_books[[id_col, name_col]].dropna().drop_duplicates()
         clash = pairs[pairs.duplicated(id_col, keep=False)]
         if len(clash):
-            raise SystemExit(f"{METADATA_XLSX_PATH.name}: {id_col} with more than one {name_col}:\n"
+            raise SystemExit(f"{METADATA_PATH.name}: {id_col} with more than one {name_col}:\n"
                              f"{clash.sort_values(id_col).head(20).to_string(index=False)}")
         cursor.execute(f"DELETE FROM {table}")
         cursor.executemany(f"INSERT INTO {table} (id, {out_col}) VALUES (?, ?)",
@@ -302,10 +367,13 @@ def load_metadata(meta_conn: sqlite3.Connection, version: str):
     excluded_count = len(df_books) - in_corpus_count
 
     for _, row in df_books.iterrows():
-        # A death date <= 0 means none (Shamela has -1); a blank century follows from the date.
-        death_ah = int(row['death_ah']) if pd.notna(row['death_ah']) and int(row['death_ah']) > 0 else None
-        century_ah = (int(row['century_ah']) if pd.notna(row['century_ah']) and int(row['century_ah']) > 0
-                      else (death_ah // 100 + 1 if death_ah else None))
+        # A death date of 0 means none; a negative one is before the Hijra (-972: century -10).
+        # The century follows from the date where there is one, so the two cannot disagree:
+        # 1 to 100 is century 1, 101 to 200 century 2; 1 to 100 before the Hijra is -1.
+        # Without a date, the century the sheet states (an author known only by century).
+        death_ah = int(row['death_ah']) if pd.notna(row['death_ah']) and int(row['death_ah']) != 0 else None
+        century_ah = ((abs(death_ah) - 1) // 100 + 1) * (1 if death_ah > 0 else -1) if death_ah else (
+            int(row['century_ah']) if pd.notna(row['century_ah']) and int(row['century_ah']) != 0 else None)
         smj = (row['metadata_json']
                if 'metadata_json' in df_books.columns
                and pd.notna(row['metadata_json'])
@@ -344,6 +412,40 @@ def load_metadata(meta_conn: sqlite3.Connection, version: str):
     print(f"    Loaded {len(df_books):,} books "
           f"({in_corpus_count:,} in_corpus=1, {excluded_count:,} in_corpus=0)")
 
+    text = lambda v: None if pd.isna(v) else str(v)
+    whole = lambda v: None if pd.isna(v) else int(v)
+    extra = [c for c in ('author_canonical_key', 'pagination_basis', 'citation_arabic') if c in df_books.columns]
+    if extra:
+        cursor.executemany(
+            f"UPDATE books SET {', '.join(c + ' = ?' for c in extra)} WHERE id = ?",
+            [tuple(text(row[c]) for c in extra) + (int(row['id']),) for _, row in df_books.iterrows()])
+
+    # persons.tsv and book_persons.tsv, when they are beside the books.
+    cursor.execute("DELETE FROM book_persons")
+    cursor.execute("DELETE FROM persons")
+    persons_path, links_path = (METADATA_PATH.with_name(n) for n in ("persons.tsv", "book_persons.tsv"))
+    if persons_path.exists() and links_path.exists():
+        persons = read_table(persons_path)
+        links = read_table(links_path)
+        known_books = set(int(i) for i in df_books['id']); known = set(int(i) for i in persons['person_id'])
+        stray = [(int(b), int(q)) for b, q in zip(links['book_id'], links['person_id'])
+                 if int(b) not in known_books or int(q) not in known]
+        if stray:
+            raise SystemExit(f"{METADATA_PATH.name}: book_persons names a book or person that is not there: {stray[:10]}")
+        cursor.executemany(
+            "INSERT INTO persons (id, canonical_key, name_ar, name_ar_short, name_lat_short, name_lat_full, death_ah, "
+            "death_uncertain, flags, author_ids) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(int(r['person_id']), str(r['canonical_key']), text(r['name_ar']),
+              text(r['name_ar_short']) if 'name_ar_short' in persons.columns else None, text(r['name_lat_short']),
+              text(r['name_lat_full']), whole(r['death_ah']), whole(r['death_uncertain']) if 'death_uncertain' in persons.columns else None,
+              text(r['flags']), text(r['author_ids'])) for _, r in persons.iterrows()])
+        cursor.executemany(
+            "INSERT INTO book_persons (book_id, person_id, role, position) VALUES (?, ?, ?, ?)",
+            [(int(r['book_id']), int(r['person_id']), str(r['role']), int(r['position'])) for _, r in links.iterrows()])
+        print(f"    Loaded {len(persons):,} persons and {len(links):,} book_persons")
+    else:
+        print("    No persons.tsv and book_persons.tsv: the two tables are empty")
+
     print("  Updating db_info (initial — refreshed by update_token_counts())...")
     _write_db_info(
         meta_conn,
@@ -366,7 +468,7 @@ class ProcessedPage:
     page_id: int
     part_label: Optional[str]
     page_number: Optional[str]
-    tokens: list[tuple[str, str, Optional[str], str, str, str]]
+    tokens: list[tuple[str, str, Optional[str], str, str, str, int]]
 
 
 @dataclass
@@ -375,12 +477,15 @@ class ProcessedBook:
     book_id: int
     pages: list[ProcessedPage] = field(default_factory=list)
     error: Optional[str] = None
+    # (surface, lemma, root, tied lemma, tied root) -> [tokens, sum of shares]: `alt` of the tagger
+    alt: dict = field(default_factory=dict)
 
 
 def process_book_file(book_file: Path) -> ProcessedBook:
     """Parse a book JSONL file in a worker process (no database access)."""
     book_id = int(book_file.stem)
     pages = []
+    alt = {}
 
     seen_pages = set()
     last_page_id = {}
@@ -430,7 +535,18 @@ def process_book_file(book_file: Path) -> ProcessedBook:
                     if clits else "[]"
                 )
 
-                tokens.append((surface, lemma, root, pos, feats_json, clits_json))
+                src = tok.get("src")
+                if src not in SOURCES:
+                    return ProcessedBook(
+                        book_id=book_id,
+                        error=f"UNKNOWN token src {src!r} in book {book_id}, part {part}, page {pid}"
+                    )
+
+                tokens.append((surface, lemma, root, pos, feats_json, clits_json, SOURCES[src]))
+                for other_lemma, other_root, share in tok.get("alt") or ():
+                    seen = alt.setdefault((surface, lemma, root, other_lemma, other_root), [0, 0.0])
+                    seen[0] += 1
+                    seen[1] += 1.0 if share is None else share
 
             pages.append(ProcessedPage(
                 book_id=book_id,
@@ -443,7 +559,8 @@ def process_book_file(book_file: Path) -> ProcessedBook:
 
     return ProcessedBook(
         book_id=book_id,
-        pages=pages
+        pages=pages,
+        alt=alt,
     )
 
 
@@ -497,7 +614,11 @@ def connect_db(path: Path, large_cache: bool = True) -> sqlite3.Connection:
 
 def init_corpus_schema(conn: sqlite3.Connection):
     """Initialize corpus.db schema (token data)."""
+    if _has_table(conn, "token_definitions") and not _has_column(conn, "token_definitions", "source_id"):
+        raise SystemExit("ABORT: this corpus.db predates token_definitions.source_id (schema 5). "
+                         "Build into a new folder; an older database cannot be extended.")
     conn.executescript(CORPUS_SCHEMA)
+    conn.executemany("INSERT OR IGNORE INTO sources (id, source) VALUES (?, ?)", SOURCE_NAMES.items())
     conn.commit()
 
 
@@ -1071,13 +1192,34 @@ def build_triples(vacuum: bool = False) -> None:
     if nulls:
         raise SystemExit(f"ABORT: {nulls} token_definitions without triple_id")
 
+    # triple_alts: for a triple, the other readings (lemma and root) that tied with its
+    # own in the tagger, in how many of its tokens, and their mean share. A lemma or
+    # root search may add these triples, down to whatever share it chooses.
+    cur.execute("DROP TABLE IF EXISTS triple_alts")
+    cur.execute("CREATE TABLE triple_alts (triple_id INTEGER NOT NULL, lemma_id INTEGER NOT NULL, root_id INTEGER, "
+                "tokens INTEGER NOT NULL, share REAL NOT NULL)")
+    alternates = 0
+    if _has_table(conn, "alt_reading_counts"):
+        found = cur.execute("SELECT surface, lemma_id, root_id, alt_lemma_id, alt_root_id, tokens, share_sum "
+                            "FROM alt_reading_counts").fetchall()
+        rows_alt = [(triple_id_of_key[(surface, lemma_id, root_id or None)], other_lemma, other_root or None, n, round(total / n, 4))
+                    for surface, lemma_id, root_id, other_lemma, other_root, n, total in found
+                    if (surface, lemma_id, root_id or None) in triple_id_of_key]
+        cur.executemany("INSERT INTO triple_alts (triple_id, lemma_id, root_id, tokens, share) VALUES (?, ?, ?, ?, ?)", rows_alt)
+        alternates = len(rows_alt)
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_triple_alts_triple ON triple_alts(triple_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_triple_alts_lemma ON triple_alts(lemma_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_triple_alts_root ON triple_alts(root_id)")
+    conn.commit()
+    print(f"  triple_alts: {alternates:,} rows")
+
     if vacuum:
         print("  VACUUM...")
         conn.execute("VACUUM")
     conn.close()
     print("=" * 70)
     print(f"TRIPLES COMPLETE: {len(ordered):,} triples for {len(rows):,} definitions; "
-          f"db_info.schema_version = 4")
+          f"db_info.schema_version is set from the tables present")
     print("=" * 70)
 
 
@@ -1178,11 +1320,11 @@ class DatabaseWriter:
         print(f"  Clitic sets: {len(self.clit_cache):,}")
 
         self.cursor.execute("""
-            SELECT id, surface, lemma_id, root_id, pos_id, feature_set_id, clitic_set_id
+            SELECT id, surface, lemma_id, root_id, pos_id, feature_set_id, clitic_set_id, source_id
             FROM token_definitions
         """)
         for row in self.cursor.fetchall():
-            key = (row[1], row[2], row[3], row[4], row[5], row[6])
+            key = (row[1], row[2], row[3], row[4], row[5], row[6], row[7])
             self.token_cache[key] = row[0]
         print(f"  Token definitions: {len(self.token_cache):,}")
         print()
@@ -1205,21 +1347,21 @@ class DatabaseWriter:
         cache[value] = id_
         return id_
 
-    def _get_token_def_id(self, surface, lemma_id, root_id, pos_id, feat_id, clit_id) -> int:
+    def _get_token_def_id(self, surface, lemma_id, root_id, pos_id, feat_id, clit_id, source_id) -> int:
         """Get or create token definition ID."""
-        key = (surface, lemma_id, root_id, pos_id, feat_id, clit_id)
+        key = (surface, lemma_id, root_id, pos_id, feat_id, clit_id, source_id)
 
         if key in self.token_cache:
             return self.token_cache[key]
 
         self.cursor.execute("""
             INSERT INTO token_definitions
-                (surface, lemma_id, root_id, pos_id, feature_set_id, clitic_set_id)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(surface, lemma_id, root_id, pos_id, feature_set_id, clitic_set_id)
+                (surface, lemma_id, root_id, pos_id, feature_set_id, clitic_set_id, source_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(surface, lemma_id, root_id, pos_id, feature_set_id, clitic_set_id, source_id)
             DO UPDATE SET surface=surface
             RETURNING id
-        """, (surface, lemma_id, root_id, pos_id, feat_id, clit_id))
+        """, (surface, lemma_id, root_id, pos_id, feat_id, clit_id, source_id))
 
         id_ = self.cursor.fetchone()[0]
         self.token_cache[key] = id_
@@ -1250,7 +1392,7 @@ class DatabaseWriter:
         for page in book.pages:
             token_ids = array("I")
 
-            for surface, lemma, root, pos, feats_json, clits_json in page.tokens:
+            for surface, lemma, root, pos, feats_json, clits_json, source_id in page.tokens:
                 lemma_id = self._get_or_create_cached(
                     self.lemma_cache, "lemmas", "lemma", lemma
                 )
@@ -1269,7 +1411,7 @@ class DatabaseWriter:
                 )
 
                 token_def_id = self._get_token_def_id(
-                    surface, lemma_id, root_id, pos_id, feat_id, clit_id
+                    surface, lemma_id, root_id, pos_id, feat_id, clit_id, source_id
                 )
                 token_ids.append(token_def_id)
 
@@ -1305,6 +1447,21 @@ class DatabaseWriter:
         )
         self.metadata_conn.commit()
         self.books_written += 1
+
+        if book.alt:
+            ident = lambda cache, table, column, value: (
+                self._get_or_create_cached(cache, table, column, value) if value else None)
+            self.cursor.executemany(
+                "INSERT INTO alt_reading_counts (surface, lemma_id, root_id, alt_lemma_id, alt_root_id, tokens, share_sum) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT (surface, lemma_id, root_id, alt_lemma_id, alt_root_id) DO UPDATE SET tokens = tokens + excluded.tokens, "
+                "share_sum = share_sum + excluded.share_sum",
+                [(surface, ident(self.lemma_cache, "lemmas", "lemma", lemma),
+                  ident(self.root_cache, "roots", "root", root) or 0,
+                  ident(self.lemma_cache, "lemmas", "lemma", other_lemma),
+                  ident(self.root_cache, "roots", "root", other_root) or 0, n, total)
+                 for (surface, lemma, root, other_lemma, other_root), (n, total) in book.alt.items()])
+            self.corpus_conn.commit()
 
         return page_count, token_count, parts_count
 
@@ -1563,7 +1720,7 @@ def build_database(
                 f"Books flagged in_corpus=0 in metadata.db: "
                 f"{sorted(not_in_corpus)}\n"
                 f"These books are excluded from corpus.db by design.\n"
-                f"To include them, set in_corpus=1 in metadata-master.xlsx "
+                f"To include them, set in_corpus=1 in metadata/books.tsv "
                 f"and re-run --load-metadata."
             )
 
@@ -1813,6 +1970,13 @@ def show_status():
         for table in ["lemmas", "roots", "pos_types", "feature_sets", "clitic_sets"]:
             cur.execute(f"SELECT COUNT(*) FROM {table}")
             print(f"    {table}: {cur.fetchone()[0]:,}")
+
+        if _has_column(corpus_conn, "token_definitions", "source_id"):
+            print("  Definitions by source of analysis:")
+            for name, n in cur.execute(
+                    "SELECT s.source, COUNT(*) FROM token_definitions t JOIN sources s ON s.id = t.source_id "
+                    "GROUP BY s.id ORDER BY s.id"):
+                print(f"    {name}: {n:,}")
 
         corpus_conn.close()
     else:
@@ -2068,7 +2232,7 @@ Outputs:
   metadata.db - Book/author/genre metadata (ALL books, regardless of in_corpus)
 
 Token, page, and parts counts in metadata.db.books are derived from
-page_tokens blobs in corpus.db. The xlsx token_count/page_count columns
+page_tokens blobs in corpus.db. The token_count/page_count columns of books.tsv
 are placeholders only. Both DBs' db_info row is also refreshed by
 update_token_counts() / --update-counts so totals stay consistent.
 

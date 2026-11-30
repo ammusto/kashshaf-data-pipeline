@@ -1,0 +1,62 @@
+{
+  "_about": "Roots the pipeline stores in place of the morphology database's own. A patch applies only while the database still gives `was` for that lemma and part of speech, so it lapses by itself if the database is corrected. `lex` is the lemma exactly as the database writes it; `root` null means no root. Entries marked review are a judgement and should be confirmed.",
+  "database": "camel_morph_msa_v1.0.db",
+  "patches": [
+    {
+      "lex": "يَد",
+      "pos": "noun",
+      "was": "أ.ي.د",
+      "root": "ي.د.ي",
+      "note": "review"
+    },
+    {
+      "lex": "ٱِسْم",
+      "pos": "noun",
+      "was": "أ.س.م",
+      "root": "س.م.و",
+      "note": "confirmed: the Basran derivation; the Kufan is و.س.م"
+    },
+    {
+      "lex": "ٱِبْن",
+      "pos": "noun",
+      "was": "أ.ب.ن",
+      "root": "ب.ن.و",
+      "note": "review: the database's own proper-noun entry for this lemma has ب.ن.و"
+    },
+    {
+      "lex": "بِنْ",
+      "pos": "noun",
+      "was": "ب.ن.ي",
+      "root": "ب.ن.و",
+      "note": "review: kept with ابن"
+    },
+    {
+      "lex": "بِن",
+      "pos": "noun_prop",
+      "was": "ب.ن.ي",
+      "root": "ب.ن.و",
+      "note": "review: kept with ابن"
+    },
+    {
+      "lex": "إِذَاعَة",
+      "pos": "noun",
+      "was": "أ.ذ.ع",
+      "root": "ذ.ي.ع",
+      "note": "review: the database's own verb أذاع has ذ.ي.ع"
+    },
+    {
+      "lex": "مَع",
+      "pos": "noun",
+      "was": "م.ع.ي",
+      "root": null,
+      "note": "a function word the database tags as a noun"
+    },
+    {
+      "lex": "عَيْن",
+      "pos": "noun",
+      "was": "NTWS",
+      "root": "ع.ي.ن",
+      "note": "the database lists the noun twice, with and without its root, and the tagger took the one without in the 100-book pilot (eye, spring, and the letter alike)"
+    }
+  ]
+}

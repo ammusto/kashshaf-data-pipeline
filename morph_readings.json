@@ -1,0 +1,65 @@
+{
+  "_about": "Words whose reading is fixed by rule, not left to the tagger. `readings` narrows what the morphology database offers for a word: only the listed lemma and part-of-speech pairs are kept, and the tagger chooses among them. `context` replaces the token outright when the next word is one of `next`; such a token is stored with src `rule`. Both apply to `word` alone and behind و ف ب ل ك. `prefer` removes nothing: the listed lemma wins when the tagger scores it level with another, and the others are kept with the token as alternates. `lex` is the lemma exactly as the database writes it.",
+  "database": "camel_morph_msa_v1.0.db",
+  "readings": [
+    {
+      "word": "ابي",
+      "keep": [
+        {"lex": "أَب", "pos": "noun"},
+        {"lex": "أَبَى", "pos": "verb"},
+        {"lex": "بَاب", "pos": "noun"}
+      ],
+      "note": "The database offers a dozen proper-noun readings, and the tagger preferred one of them for the kunya (أبي هريرة، أبي بكر). In a 400-book sample of 4.4.0, 89% of 243,773 occurrences were stored as a proper noun; about 1% are the name أبي."
+    },
+    {
+      "word": "ابو",
+      "keep": [{"lex": "أَب", "pos": "noun"}],
+      "note": "In the 100-book pilot 90,897 of 90,919 occurrences were stored as a proper noun أبو with no root, apart from أبي."
+    },
+    {
+      "word": "ابا",
+      "keep": [{"lex": "أَب", "pos": "noun"}, {"lex": "بَاب", "pos": "noun"}],
+      "note": "As ابو: 7,767 of 9,043 occurrences in the pilot were a proper noun أبا."
+    }
+  ],
+  "prefer": [
+    {"word": "الحسني", "prefer": [{"lex": "أَحْسَن", "pos": "adj_comp"}], "note": "الحُسنى, the feminine of أحسن; the database took a proper name. In a 60-book sample 251 of 258 occurrences tied and went to حسني."},
+    {"word": "الابصار", "prefer": [{"lex": "بَصَر", "pos": "noun"}], "note": "الأبصار, plural of بصر; the database took the verbal noun إبصار. In a 60-book sample 204 of 204 occurrences tied and went to إبصار."},
+    {"word": "ابصارهم", "prefer": [{"lex": "بَصَر", "pos": "noun"}], "note": "as الأبصار. In a 60-book sample 41 of 41 occurrences tied and went to إبصار."},
+    {"word": "الاعلام", "prefer": [{"lex": "عَلَم", "pos": "noun"}], "note": "الأعلام, plural of عَلَم; the database took the verbal noun إعلام. In a 60-book sample 250 of 250 occurrences tied and went to إعلام."},
+    {"word": "اعلام", "prefer": [{"lex": "عَلَم", "pos": "noun"}], "note": "as الأعلام. In a 60-book sample 153 of 153 occurrences tied and went to إعلام."},
+    {"word": "الحفاظ", "prefer": [{"lex": "حَافِظ", "pos": "noun"}], "note": "الحُفّاظ, plural of حافظ; the database took حِفاظ. In a 60-book sample 136 of 136 occurrences tied and went to حفاظ."},
+    {"word": "حفاظ", "prefer": [{"lex": "حَافِظ", "pos": "noun"}], "note": "as الحفّاظ. In a 60-book sample 39 of 39 occurrences tied and went to حفاظ."},
+    {"word": "يصلون", "prefer": [{"lex": "صَلَّى", "pos": "verb"}], "note": "يصلّون; the database took وصل. In a 60-book sample 158 of 158 occurrences tied and went to وصل."},
+    {"word": "يصلوا", "prefer": [{"lex": "صَلَّى", "pos": "verb"}], "note": "as يصلّون. In a 60-book sample 35 of 35 occurrences tied and went to وصل."},
+    {"word": "فليصل", "prefer": [{"lex": "صَلَّى", "pos": "verb"}], "note": "فليصلِّ; the database took وصل. In a 60-book sample 96 of 96 occurrences tied and went to وصل."},
+    {"word": "صل", "prefer": [{"lex": "صَلَّى", "pos": "verb"}], "note": "صلِّ; the database took وصل. In a 60-book sample 91 of 93 occurrences tied and went to وصل."},
+    {"word": "دنا", "prefer": [{"lex": "دَنَا", "pos": "verb"}], "note": "دنا يدنو; the database took دنأ. In a 60-book sample 113 of 113 occurrences tied and went to دنأ."},
+    {"word": "البدع", "prefer": [{"lex": "بِدْعَة", "pos": "noun"}], "note": "البِدَع, plural of بدعة. In a 60-book sample 76 of 76 occurrences tied and went to بدع."},
+    {"word": "الصدور", "prefer": [{"lex": "صَدْر", "pos": "noun"}], "note": "الصدور, plural of صدر; the database took the verbal noun. In a 60-book sample 65 of 65 occurrences tied and went to صدور."},
+    {"word": "صدورهم", "prefer": [{"lex": "صَدْر", "pos": "noun"}], "note": "as الصدور. In a 60-book sample 47 of 47 occurrences tied and went to صدور."},
+    {"word": "الدنيا", "prefer": [{"lex": "دُنْيَا", "pos": "noun"}], "note": "the noun; the database sometimes took the feminine of أدنى. In a 60-book sample 35 of 2425 occurrences tied and went to أدنى."},
+    {"word": "الموالي", "prefer": [{"lex": "مَوْلَى", "pos": "noun"}], "note": "الموالي, plural of مولى. In a 60-book sample 57 of 61 occurrences tied and went to موالي."},
+    {"word": "الرماح", "prefer": [{"lex": "رُمْح", "pos": "noun"}], "note": "الرماح, plural of رمح. In a 60-book sample 39 of 47 occurrences tied and went to رماح."},
+    {"word": "الحيات", "prefer": [{"lex": "حَيَّة", "pos": "noun"}], "note": "الحيّات, plural of حيّة. In a 60-book sample 37 of 37 occurrences tied and went to الحيات."},
+    {"word": "انبانا", "prefer": [{"lex": "أَنْبَأ", "pos": "verb"}], "note": "أنبأنا of the chains of transmission; the database took أنّب. In a 60-book sample 42 of 201 occurrences tied and went to أنب."},
+    {"word": "ينهي", "prefer": [{"lex": "نَهَى", "pos": "verb"}], "note": "يَنهى; the database took أنهى. In a 60-book sample 44 of 44 occurrences tied and went to أنهى."},
+    {"word": "تخف", "prefer": [{"lex": "خَاف", "pos": "verb"}], "note": "لا تخف; the database took أخفى. In a 60-book sample 37 of 40 occurrences tied and went to أخفى."},
+    {
+      "word": "الاخرة",
+      "prefer": [{"lex": "آخِرَة", "pos": "noun"}],
+      "note": "The tagger scored آخِرة and the feminine of آخَر alike and took آخَر by the database's figure: 408 of 408 occurrences in a 60-book sample. Kashshaf has آخرة more often than آخر. The other reading stays with the token as an alternate."
+    }
+  ],
+  "context": [
+    {
+      "word": "ابي",
+      "next": ["بن", "ابن"],
+      "lemma": "أبي",
+      "pos": "noun_prop",
+      "root": null,
+      "features": ["DEF", "SG", "MASC"],
+      "note": "أبي بن كعب، عبد الله بن أبي ابن سلول: a kunya is never followed by بن. Known errors, accepted: the name on its own (وقرأ أبي، في مصحف أبي) is stored as أب, and 'my father, son of X' is stored as the name."
+    }
+  ]
+}

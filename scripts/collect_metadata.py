@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the metadata each source carries, and seed metadata/metadata.xlsx from it.
+"""Read the metadata each source carries, and seed metadata/books.tsv from it.
 
     python scripts/collect_metadata.py                 # source tables, then the master
     python scripts/collect_metadata.py --sources-only  # source tables only
@@ -18,6 +18,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from settings import DATA, METADATA, METADATA_DIR  # noqa: E402
+from metadata_tables import read_table, write_table  # noqa: E402
 
 RAW = DATA / "raw"
 SOURCES = METADATA_DIR / "sources"
@@ -40,9 +41,14 @@ def jl(v) -> str:
 
 def century(death) -> str:
     try:
-        return str(int(death) // 100 + 1)
+        year = int(death)
     except (TypeError, ValueError):
         return ""
+    # As the build counts: 1 to 100 is century 1, -972 is century -10.
+    if year == 0:  # no date
+        return ""
+    n = (abs(year) - 1) // 100 + 1
+    return str(n if year > 0 else -n)
 
 
 def openiti_uri(filename: str) -> str:
@@ -202,7 +208,7 @@ def master_author_key(r) -> str:
 
 def seed_master(sources: dict[str, pd.DataFrame]) -> None:
     if MASTER.exists():
-        master = pd.read_excel(MASTER, dtype=str, keep_default_na=False)
+        master = read_table(MASTER, dtype=str, keep_default_na=False)
     else:
         master = pd.DataFrame(columns=MASTER_COLUMNS)
     for c in MASTER_COLUMNS:
@@ -251,7 +257,7 @@ def seed_master(sources: dict[str, pd.DataFrame]) -> None:
 
     if new or not MASTER.exists():
         master = pd.concat([master, pd.DataFrame(new)], ignore_index=True)
-        master.to_excel(MASTER, index=False)
+        write_table(master, MASTER)
     print(f"\n{MASTER}: {len(master):,} rows, {len(new):,} added, "
           f"{new_authors:,} new authors")
     missing_death = master[(master["in_corpus"] == "1") & (master["death_ah"] == "")]

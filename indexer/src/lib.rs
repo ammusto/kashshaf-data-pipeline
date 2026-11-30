@@ -39,15 +39,15 @@ pub fn register_tokenizers(index: &Index) {
     );
 }
 
-fn segment_first_key(seg: &tantivy::SegmentReader) -> Option<(u64, u64, u64, u64)> {
+fn segment_first_key(seg: &tantivy::SegmentReader) -> Option<(i64, u64, u64, u64)> {
     let ff = seg.fast_fields();
-    let death = ff.u64("death_ah").ok()?;
+    let death = ff.i64("death_ah").ok()?;
     let text = ff.u64("text_id").ok()?;
     let part = ff.u64("part_index").ok()?;
     let page = ff.u64("page_id").ok()?;
     (0..seg.max_doc()).find(|&d| !seg.is_deleted(d)).map(|d| {
         (
-            death.first(d).unwrap_or(u64::MAX),
+            death.first(d).unwrap_or(i64::MAX),
             text.first(d).unwrap_or(0),
             part.first(d).unwrap_or(0),
             page.first(d).unwrap_or(0),
@@ -59,10 +59,10 @@ fn segment_first_key(seg: &tantivy::SegmentReader) -> Option<(u64, u64, u64, u64
 pub fn segments_in_reading_order(index: &Index) -> Result<Vec<tantivy::index::SegmentId>> {
     let reader = index.reader()?;
     let searcher = reader.searcher();
-    let mut keyed: Vec<((u64, u64, u64, u64), tantivy::index::SegmentId)> = searcher
+    let mut keyed: Vec<((i64, u64, u64, u64), tantivy::index::SegmentId)> = searcher
         .segment_readers()
         .iter()
-        .map(|seg| (segment_first_key(seg).unwrap_or((u64::MAX, u64::MAX, u64::MAX, u64::MAX)), seg.segment_id()))
+        .map(|seg| (segment_first_key(seg).unwrap_or((i64::MAX, u64::MAX, u64::MAX, u64::MAX)), seg.segment_id()))
         .collect();
     keyed.sort();
     Ok(keyed.into_iter().map(|(_, id)| id).collect())

@@ -53,13 +53,13 @@ struct PageDocument {
     tokens: Vec<Token>,
 }
 
-fn load_books(metadata_db: &Path) -> Result<HashMap<u64, Option<u64>>> {
+fn load_books(metadata_db: &Path) -> Result<HashMap<u64, Option<i64>>> {
     let conn = Connection::open_with_flags(metadata_db, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("opening {}", metadata_db.display()))?;
     let mut stmt = conn.prepare("SELECT id, death_ah FROM books WHERE COALESCE(in_corpus, 1) = 1")?;
     let books = stmt
         .query_map([], |r| {
-            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Option<i64>>(1)?.map(|v| v as u64)))
+            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, Option<i64>>(1)?))
         })?
         .collect::<std::result::Result<_, _>>()?;
     Ok(books)
@@ -72,7 +72,8 @@ fn build_schema(compound: bool, keep_root_text: bool) -> Schema {
     schema_builder.add_u64_field("page_id", INDEXED | FAST | STORED);
     schema_builder.add_u64_field("part_index", INDEXED | FAST | STORED);
 
-    schema_builder.add_u64_field("death_ah", FAST);
+    // Signed: a negative year is before the Hijra.
+    schema_builder.add_i64_field("death_ah", FAST);
 
     schema_builder.add_text_field("part_label", STRING | STORED | FAST);
     schema_builder.add_text_field("page_number", STRING | STORED | FAST);
@@ -135,12 +136,12 @@ fn book_id_from_path(path: &Path) -> Option<u64> {
     path.file_stem()?.to_str()?.parse::<u64>().ok()
 }
 
-fn sort_reading_order(files: Vec<PathBuf>, books: &HashMap<u64, Option<u64>>) -> Vec<PathBuf> {
-    let mut keyed: Vec<(u64, u64, PathBuf)> = files
+fn sort_reading_order(files: Vec<PathBuf>, books: &HashMap<u64, Option<i64>>) -> Vec<PathBuf> {
+    let mut keyed: Vec<(i64, u64, PathBuf)> = files
         .into_iter()
         .map(|path| {
             let id = book_id_from_path(&path).unwrap_or(u64::MAX);
-            let death = books.get(&id).copied().flatten().unwrap_or(u64::MAX);
+            let death = books.get(&id).copied().flatten().unwrap_or(i64::MAX);
             (death, id, path)
         })
         .collect();
@@ -427,7 +428,7 @@ fn index_pages(opts: &Options, exclude_set: &HashSet<u64>) -> Result<()> {
                     }
 
                     if let Some(death_ah) = death_ah {
-                        doc.add_u64(death_ah_field, death_ah);
+                        doc.add_i64(death_ah_field, death_ah);
                     }
 
                     if let Some(part_label) = &page.part_label {

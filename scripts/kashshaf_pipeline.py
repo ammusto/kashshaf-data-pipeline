@@ -17,21 +17,25 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from body_clean import clean_body_v2  # noqa: E402
 from settings import DATA, METADATA  # noqa: E402
+from metadata_tables import read_table  # noqa: E402
 from nusus_tei import TeiError, tei_parts  # noqa: E402
+import page_guard  # noqa: E402
 
 sys.stdout.reconfigure(encoding="utf-8")
 
 
-log_filename = f"kashshaf_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s",
-    handlers=[
-        logging.FileHandler(log_filename, encoding="utf-8"),
-        logging.StreamHandler(),
-    ],
-)
 logger = logging.getLogger(__name__)
+
+
+def start_log() -> None:
+    """Log to the console and to data/conversion_<time>.log. Called by main()
+    only: importing this module (the tests do) must not leave a file behind."""
+    log_file = DATA / f"conversion_{datetime.now().strftime('%Y%m%d_%H%M%S')}.log"
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(levelname)s - %(message)s",
+        handlers=[logging.FileHandler(log_file, encoding="utf-8"), logging.StreamHandler()],
+    )
 
 
 HTML_TAG_PATTERN = re.compile(r"<(?!/?title\b)[^>]+>")
@@ -110,9 +114,33 @@ def clean_data_v2(data: Dict[str, Any]) -> Dict[str, Any]:
 CLEANER = "v2"
 
 
+VERSE_BREAK = " * "
+# `#` standing alone, in any number: what is left of OpenITI's paragraph and section marks
+# (`#### #` opens the notes gathered at the end of a file).
+OPENITI_HASHES = re.compile(r"(?<!\S)#+(?!\S)")
+# Labels OpenITI writes on its structure: `EDITOR|`, `PARATEXT|`, `DOXOGRAPHICAL|`.
+OPENITI_LABELS = re.compile(r"(?<![A-Za-z])[A-Z]{3,}\|+")
+
+
+def openiti_verse(body: str) -> str:
+    """OpenITI's verse markup: `%~%` between the two halves of a line becomes ` * `, as the
+    Ahl al-Bayt library's texts write it, and a `%` that opens or closes a line of verse
+    becomes a space."""
+    if "|" in body:
+        body = OPENITI_LABELS.sub(" ", body)
+    if "#" in body:
+        body = OPENITI_HASHES.sub(" ", body)
+    if "%" not in body:
+        return body
+    body = POETRY_HEMISTICH.sub(VERSE_BREAK, body)
+    return POETRY_PERCENT.sub(" ", body)
+
+
 def apply_cleaner(data: Dict[str, Any], corpus_is_openiti: bool) -> Dict[str, Any]:
     """v2 cleans every corpus; v1 only ever cleaned OpenITI."""
     if CLEANER == "v2":
+        if corpus_is_openiti:
+            _apply_to_bodies(data, openiti_verse)
         return clean_data_v2(data)
     return clean_data(data) if corpus_is_openiti else data
 
@@ -308,6 +336,37 @@ def parse_book_meta(text: str) -> Dict[str, str]:
     return book_meta
 
 
+HEADING_MARKER = re.compile(r"PageV\w*?P\d+[A-Za-z]?")
+
+
+def heading_and_markers(text: str) -> tuple:
+    """A heading line that has page markers in it, as (heading, lines before it, lines after it).
+
+    OpenITI puts the page marker where the printed page turns, even in the middle
+    of a heading: `باب في ... أسرار PageV01P033A الطب`. The heading is kept whole
+    on the page it starts on, so the marker goes after it; a marker before any
+    word of the heading goes before it. Where a paragraph mark follows the
+    marker (`اليواقيت PageV01P039A # الياقوت ثلاثة أجناس`), what comes after is
+    the next paragraph and not heading.
+    """
+    if "PageV" not in text:
+        return text, [], []
+    first = HEADING_MARKER.search(text)
+    if first is None:
+        return text, [], []
+    rest = text[first.end():].lstrip()
+    if rest.startswith("#"):
+        heading = text[:first.start()].strip()
+        return heading, [], [first.group(0), rest]
+    before, after, words = [], [], []
+    for piece in re.split(f"({HEADING_MARKER.pattern})", text):
+        if HEADING_MARKER.fullmatch(piece):
+            (after if words else before).append(piece)
+        elif piece.strip():
+            words.append(piece.strip())
+    return " ".join(words), before, after
+
+
 def process_text(text: str) -> str:
     if "#META#Header#End#" in text:
         text = text.split("#META#Header#End#", 1)[1]
@@ -324,25 +383,27 @@ def process_text(text: str) -> str:
     lines = text.split("\n")
     out = []
     header_id = 1
-    parent_stack = [0]
+    open_headings = []      # (number of bars, id) of the headings this one may be under
     for line in lines:
         m = re.match(r"^#\s+(\|+)\s*(.*?)$", line.strip())
         if m:
-            header_text = m.group(2).strip()
+            # A second heading mark on the same line (`### ||| AUTO ### ||| AUTO في الزهد`) is not text.
+            header_text, before, after = heading_and_markers(re.sub(r"#\s*\|+", " ", m.group(2)).strip())
+            out.extend(before)
             if header_text:
-                pipes = m.group(1)
-                level = len(pipes) - 1
-                while len(parent_stack) > level + 1:
-                    parent_stack.pop()
-                parent_id = parent_stack[-1] if parent_stack else 0
+                # A heading's parent is the nearest heading before it with fewer bars. A text
+                # may begin at two bars, or go from one bar to three: the depth is the number
+                # of bars, not a place in a list that every text fills from the top.
+                level = len(m.group(1))
+                while open_headings and open_headings[-1][0] >= level:
+                    open_headings.pop()
+                parent_id = open_headings[-1][1] if open_headings else 0
                 out.append(
                     f"<title id={header_id} parent={parent_id}>{header_text}</title>"
                 )
-                if len(parent_stack) <= level + 1:
-                    parent_stack.append(header_id)
-                else:
-                    parent_stack[level + 1] = header_id
+                open_headings.append((level, header_id))
                 header_id += 1
+            out.extend(after)
         else:
             out.append(line)
     text = "\n".join(out)
@@ -505,7 +566,7 @@ def build_canonical(
 
 
 def extract_uri_from_filename(filename: str) -> str:
-    for ext in [".completed", ".inprogress", ".mARkdown"]:
+    for ext in [".completed", ".inProgress", ".inprogress", ".mARkdown"]:
         if filename.endswith(ext):
             return filename[: -len(ext)]
     if filename.endswith(".json"):
@@ -524,7 +585,12 @@ def convert_openiti_file(
         return None
 
     processed = process_text(content)
-    paginated = detect_pagination(processed)
+    # One stray PageV marker is not pagination. Where the markers are so few that the
+    # pages between them would average more than the page guard's limit, the text is cut
+    # into pages of about 300 words like one with no markers at all.
+    markers = len(re.findall(r"V\d+P\d+", processed))
+    sparse = markers > 0 and page_guard.count_words(processed) / markers > page_guard.LIMIT
+    paginated = detect_pagination(processed) and not sparse
 
     if paginated:
         volumes = organize_by_volumes(processed)
@@ -543,6 +609,15 @@ def convert_openiti_file(
         parts = [{"part": "", "pages": chunk_text_by_titles(processed)}]
 
     result = build_canonical(row, parts, paginated)
+    if sparse:
+        result[page_guard.SPARSE_KEY] = markers
+
+    # The notes gathered at the end of a file, which the page guard does not count
+    # against the book's pagination. Marked before the cleaner removes the `####`.
+    for part in result.get("parts", []):
+        for page in part.get("pages", []):
+            if (page.get("body") or "").lstrip().startswith("####"):
+                page[page_guard.NOTES_KEY] = True
 
     # fix_pages must see the raw markers that clean removes.
     if do_fix_pages:
@@ -614,11 +689,11 @@ class Pipeline:
 
         self.metadata: Dict[str, Dict[str, pd.Series]] = {"openiti": {}, "shamela": {}}
         try:
-            df = pd.read_excel(metadata_path, dtype=str, keep_default_na=False)
+            df = read_table(metadata_path, dtype=str, keep_default_na=False)
             required_cols = {"id", "corpus", "original_id", "in_corpus"}
             missing = required_cols - set(df.columns)
             if missing:
-                raise ValueError(f"metadata.xlsx missing columns: {missing}")
+                raise ValueError(f"books.tsv missing columns: {missing}")
             included = 0
             excluded = 0
             for _, row in df.iterrows():
@@ -652,6 +727,10 @@ class Pipeline:
             logger.error(f"Cannot write: missing corpus or original_id in result")
             return False
         out_path = self._output_path(corpus, original_id)
+        changed = page_guard.guard(result)
+        if changed:
+            self.guard_rows.append(changed)
+        self.unpaginated[str(result.get("id"))] = not result.get("paginated")
         try:
             with open(out_path, "w", encoding="utf-8") as f:
                 json.dump(result, f, ensure_ascii=False, indent=2)
@@ -773,7 +852,13 @@ class Pipeline:
 
         runners = {"openiti": self.run_openiti, "shamela": self.run_shamela,
                    "ahlbayt": self.run_ahlbayt, "nusus": self.run_nusus}
+        self.guard_rows = []
+        self.unpaginated = {}
         totals = {c: runners[c]() for c in self.corpora}
+        report = self.output_dir.parent / "page_guard_report.tsv"
+        page_guard.write_report(self.guard_rows, report)
+        lost = sum(1 for r in self.guard_rows if r["paginated before"] == 1 and r["paginated now"] == 0)
+        print(f"Long pages cut in {len(self.guard_rows)} books; {lost} are no longer paginated. {report}")
 
         logger.info("=" * 60)
         logger.info("DONE")
@@ -788,6 +873,7 @@ class Pipeline:
 
 
 def main():
+    start_log()
     parser = argparse.ArgumentParser(description="Kashshaf canonical JSON pipeline")
     parser.add_argument(
         "--openiti-dir",
@@ -824,7 +910,7 @@ def main():
     parser.add_argument(
         "--metadata",
         default=str(METADATA),
-        help="The master metadata (default: metadata/metadata.xlsx)",
+        help="The master metadata (default: metadata/books.tsv)",
     )
     parser.add_argument(
         "--no-clean", action="store_true", help="Skip OpenITI body cleaning"

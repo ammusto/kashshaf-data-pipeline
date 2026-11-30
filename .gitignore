@@ -10,3 +10,12 @@ __pycache__/
 *.log
 config.toml
 *.class
+# Publishing: kept beside the pipeline, not part of it.
+scripts/publish_corpus.py
+scripts/generate_manifest.py
+scripts/build_triples_sidecar.py
+# Working notes and the workbook the metadata tables were made from: kept locally.
+docs/MORPHOLOGY_REVISION.md
+docs/TODO_5.0.0.md
+metadata/metadata.xlsx
+.pytest_cache/

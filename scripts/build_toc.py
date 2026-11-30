@@ -109,6 +109,15 @@ def main() -> None:
                 part_index = int(d.get("part_index", 0))
                 page_id = int(d["page_id"])
                 page_number = str(d.get("page_number", "") or "")
+                # Entries of the source's contents list that the page's text does not mark
+                # (Shamela): they come before the page's own headings.
+                for entry in d.get("toc_only") or ():
+                    tid = int(entry["id"])
+                    if tid in seen:
+                        continue
+                    seen.add(tid)
+                    book_rows.append((book_id, tid, int(entry.get("parent") or 0), clean(str(entry.get("title", ""))),
+                                      part_index, page_id, page_number))
                 for tid, parent, title in headings(d.get("body", "")):
                     # A heading split over two pages appears once, at its start.
                     if tid in seen:

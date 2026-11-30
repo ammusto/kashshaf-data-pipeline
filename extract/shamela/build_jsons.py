@@ -399,6 +399,8 @@ class JSONBuilder:
                 except ValueError:
                     continue
         
+        self._attach_contents_only(book_id, title_hierarchy, page_structure, parts_list)
+
         toc = self._build_table_of_contents(book_id, title_hierarchy, book_content, page_structure)
         
         for part in parts_list:
@@ -429,6 +431,49 @@ class JSONBuilder:
         
         return book_json
     
+    def _attach_contents_only(self, book_id, title_hierarchy, page_structure, parts_list):
+        """Entries of Shamela's contents table that no page marks.
+
+        Most entries of a book's `title` table have a marker in the text of the
+        page they start on, and become a `<title>` there. Some have none: the
+        entry is in the contents list alone (in Majma` al-zawa'id, "٢ - كتاب
+        العلم", whose 114 chapters are marked and name it as their parent). Such
+        an entry is put on the page it points to as `toc_only`, a list of
+        {"id", "parent", "title"}, beside the body and not in it: it is a place
+        in the contents, not text of the page.
+        """
+        marked = set()
+        pages = []
+        for part in parts_list:
+            for page in part.get('pages', []):
+                marked.update(re.findall(r'<title id=(\d+)', page.get('body') or ''))
+                pages.append(page)
+        unmarked = [t for t in title_hierarchy if t not in marked]
+        if not unmarked or not pages:
+            return
+        names = self._load_title_data(book_id)
+        where = self._build_title_page_mapping_from_sqlite(book_id, page_structure)
+        by_id = {str(page.get('page_id')): page for page in pages}
+
+        def number(value):
+            try:
+                return int(float(str(value)))
+            except (TypeError, ValueError):
+                return None
+
+        ordered = sorted((n, page) for n, page in ((number(page.get('page_id')), page) for page in pages) if n is not None)
+        for tid in sorted(unmarked, key=lambda t: number(t) or 0):
+            text = names.get(tid)
+            if text is None or pd.isna(text) or not str(text).strip():
+                continue
+            target = by_id.get(str(where.get(tid, '')))
+            if target is None:
+                at = number(where.get(tid))
+                later = [page for n, page in ordered if at is not None and n >= at]
+                target = later[0] if later else pages[-1]
+            target.setdefault('toc_only', []).append(
+                {"id": number(tid), "parent": number(title_hierarchy.get(tid)) or 0, "title": str(text).strip()})
+
     def _process_text(self, text, title_hierarchy):
         """Process text content by transforming span tags"""
         if not text or pd.isna(text):

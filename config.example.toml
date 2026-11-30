@@ -2,10 +2,19 @@
 # optional, and a command-line argument always wins. Use forward slashes.
 
 [paths]
-# Where raw texts and build output live, and where metadata.xlsx lives.
+# Where raw texts and build output live, and where books.tsv, persons.tsv
+# and book_persons.tsv live.
 # A relative path starts at the repository root.
 data = "data"
 metadata = "metadata"
+
+[morphology]
+# The database of lemmas and roots. Blank means Camel Morph MSA at
+# <data>/morphology/camel_morph_msa_v1.0.db (see the README for the download).
+# Give another .db file, or the name of a database CAMeL Tools installs, such
+# as calima-msa-r13. scripts/correct_database.py writes a copy of Camel Morph
+# with its roots corrected; to tag from that copy, name it here.
+database = ""
 
 [sources]
 # Installed applications that the extractors read. Leave a line blank if you

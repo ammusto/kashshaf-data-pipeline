@@ -23,7 +23,7 @@ SAMPLE = ROOT / "tests/sample"
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from collect_metadata import openiti_uri  # noqa: E402
-from settings import AHLBAYT_APP, SHAMELA_APP  # noqa: E402
+from settings import AHLBAYT_APP, MORPH_DB, SHAMELA_APP  # noqa: E402
 
 CORPORA = ("openiti", "shamela", "ahlbayt", "nusus")
 PY = sys.executable
@@ -102,8 +102,11 @@ def prepare(work: Path, corpora: list[str]) -> dict:
     if "ahlbayt" in corpora:
         shutil.copy(SAMPLE / "metadata/sources/ahlbayt.xlsx", work / "metadata/sources")
     config = work / "config.toml"
+    # The sample has its own data folder; the morphology database stays the installed one.
+    database = MORPH_DB if isinstance(MORPH_DB, str) else MORPH_DB.as_posix()
     config.write_text(f'[paths]\ndata = "{(work / "data").as_posix()}"\n'
-                      f'metadata = "{(work / "metadata").as_posix()}"\n', encoding="utf-8")
+                      f'metadata = "{(work / "metadata").as_posix()}"\n'
+                      f'[morphology]\ndatabase = "{database}"\n', encoding="utf-8")
     return os.environ | {"KASHSHAF_CONFIG": str(config), "PYTHONIOENCODING": "utf-8"}
 
 

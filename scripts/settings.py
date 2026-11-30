@@ -16,7 +16,14 @@ def _path(section: str, key: str, default: str = "") -> Path | None:
 
 DATA = _path("paths", "data", "data")
 METADATA_DIR = _path("paths", "metadata", "metadata")
-METADATA = METADATA_DIR / "metadata.xlsx"
+METADATA = METADATA_DIR / "books.tsv"   # with persons.tsv and book_persons.tsv: metadata_tables.py
 
 SHAMELA_APP = _path("sources", "shamela")
 AHLBAYT_APP = _path("sources", "ahlbayt")
+
+# The morphology database: a file, or the name of one that CAMeL Tools installs
+# (calima-msa-r13). A name has no folder and no .db ending.
+_morph = _config.get("morphology", {}).get("database", "")
+MORPH_DB = (_morph if _morph and "/" not in _morph and not _morph.endswith(".db")
+            else ROOT / _morph if _morph
+            else DATA / "morphology" / "camel_morph_msa_v1.0.db")

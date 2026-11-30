@@ -17,9 +17,47 @@ from typing import Optional
 
 import pandas as pd
 
-from settings import DATA, METADATA
+from settings import DATA, METADATA, MORPH_DB
+from metadata_tables import read_table
+from morphology import ROOTLESS_POS, Tables, apply_context, is_root, load_disambiguator, tied_readings, token_from
 
 sys.stdout.reconfigure(encoding='utf-8')
+
+
+class Tee:
+    """A stream that also writes each line, with the time, to a log file."""
+
+    def __init__(self, stream, path: Path):
+        self.stream = stream
+        # line buffered: a whole line reaches the file in one write, so the
+        # lines of several processes do not run into each other
+        self.file = open(path, 'a', encoding='utf-8', buffering=1)
+        self.line_start = True
+
+    def write(self, text: str) -> int:
+        self.stream.write(text)
+        for line in text.splitlines(keepends=True):
+            if self.line_start:
+                self.file.write(datetime.now().strftime('%Y-%m-%d %H:%M:%S '))
+            self.file.write(line)
+            self.line_start = line.endswith('\n')
+        return len(text)
+
+    def flush(self) -> None:
+        self.stream.flush()
+        self.file.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
+
+
+def log_to(path: Optional[Path]) -> None:
+    """Copy everything this process prints, errors included, to `path`."""
+    if path is None or isinstance(sys.stdout, Tee):
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sys.stdout = Tee(sys.stdout, path)
+    sys.stderr = Tee(sys.stderr, path)
 
 PAGESTART_PREFIX = "PAGESTART"
 NEWLINE_MARKER = "NEWLINE"
@@ -42,6 +80,7 @@ LIKELY_SENTENCE_STARTERS = {
 }
 
 TAG_RE = re.compile(r"<[^>]+>")
+TABLES = Tables.load()
 
 ARABIC_LETTER_RANGES = [
     (0x0600, 0x06FF),
@@ -99,22 +138,29 @@ def is_tashkil(c: str) -> bool:
     return (TASHKIL_START <= cp <= TASHKIL_END) or cp == SUPERSCRIPT_ALEF
 
 
+TATWEEL = "ـ"
+
+
 def tokenize_arabic(text: str) -> list[str]:
-    """Tokenize text into Arabic words only."""
+    """Tokenize text into Arabic words only. A run of tatweel standing alone
+    is a drawn line, not a word, and is dropped; tatweel inside a word stays."""
     tokens: list[str] = []
     current_word: list[str] = []
+    letters = False                     # the word has a character besides tatweel
 
     for c in text:
         if is_arabic_letter(c):
             current_word.append(c)
+            letters = letters or c != TATWEEL
         elif is_tashkil(c):
             pass
         else:
-            if current_word:
+            if letters:
                 tokens.append("".join(current_word))
-                current_word = []
+            current_word = []
+            letters = False
 
-    if current_word:
+    if letters:
         tokens.append("".join(current_word))
 
     return tokens
@@ -224,8 +270,12 @@ def normalize_token_for_search(tok: str) -> str:
     return tok.translate(COMBINED_TABLE)
 
 
+# Tags, punctuation, Latin letters and digits are not part of any word. Each
+# becomes a space, never nothing: deleting `:"` from `قوله:"فعظوهن` would join
+# the two words into one token.
+
 def clean_html(body: str) -> str:
-    return TAG_RE.sub("", body)
+    return TAG_RE.sub(" ", body)
 
 
 UNICODE_PUNCT_SYMBOLS = set(
@@ -238,16 +288,19 @@ UNICODE_PUNCT_SYMBOLS = set(
 LATIN_PATTERN = re.compile(r'[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]')
 
 
+SPACE_RUN = re.compile(r"[ \t]+")
+
+
 def strip_punct(text: str) -> str:
-    return ''.join(c for c in text if c not in UNICODE_PUNCT_SYMBOLS)
+    return ''.join(' ' if c in UNICODE_PUNCT_SYMBOLS else c for c in text)
 
 
 def strip_latin(text: str) -> str:
-    return LATIN_PATTERN.sub('', text)
+    return LATIN_PATTERN.sub(' ', text)
 
 
 def strip_digits(text: str) -> str:
-    return ''.join(c for c in text if not c.isdigit())
+    return ''.join(' ' if c.isdigit() else c for c in text)
 
 
 def normalize_unicode(text: str) -> str:
@@ -272,11 +325,15 @@ def normalize_teh_marbuta(text: str) -> str:
 
 
 def preprocess_for_camel(text: str) -> str:
-    """Preprocess text before sending to CAMeL disambiguator."""
+    """Preprocess text before sending to CAMeL disambiguator.
+
+    Line breaks are kept: they are the paragraph boundaries.
+    """
     text = clean_html(text)
     text = strip_punct(text)
     text = strip_latin(text)
     text = strip_digits(text)
+    text = SPACE_RUN.sub(' ', text)
     text = normalize_unicode(text)
     text = normalize_alef(text)
     text = normalize_alef_maksura(text)
@@ -297,7 +354,7 @@ def dump_jsonl_line(obj: dict) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
-# An override replaces only BERT's backoff (noun_prop, root O), never a real analysis.
+# An override replaces only a guess, never an analysis from the database.
 
 def normalize_override_key(key: str) -> str:
     """Apply pipeline normalization to an override key so it matches what
@@ -391,29 +448,6 @@ def _normalize_overrides_dict(raw: dict, source_label: str) -> dict[str, dict]:
     return normalized
 
 
-def is_noun_prop_O(analysis: Optional[dict]) -> bool:
-    """The BERT backoff condition we use as the override gate."""
-    return bool(
-        analysis
-        and analysis.get('pos') == 'noun_prop'
-        and analysis.get('root') == 'O'
-    )
-
-
-def select_analysis(
-    result, overrides: dict[str, dict]
-) -> tuple[Optional[dict], bool]:
-    """Pick the analysis to use for this disambiguated word."""
-    if not result.analyses:
-        return None, False
-    bert_top = result.analyses[0].analysis
-    if is_noun_prop_O(bert_top):
-        override = overrides.get(result.word)
-        if override is not None:
-            return override, True
-    return bert_top, False
-
-
 def load_progress(progress_file: Path) -> dict:
     if progress_file.exists():
         try:
@@ -443,72 +477,6 @@ def save_progress(progress_file: Path, data: dict) -> None:
     with open(tmp_file, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     tmp_file.replace(progress_file)
-
-
-def extract_features(analysis: dict) -> list:
-    features = []
-    stt = analysis.get('stt', 'na')
-    if stt == 'd':
-        features.append('DEF')
-    elif stt == 'i':
-        features.append('INDEF')
-    elif stt == 'c':
-        features.append('CNST')
-
-    num = analysis.get('num', 'na')
-    if num == 's':
-        features.append('SG')
-    elif num == 'd':
-        features.append('DU')
-    elif num == 'p':
-        features.append('PL')
-
-    gen = analysis.get('gen', 'na')
-    if gen == 'm':
-        features.append('MASC')
-    elif gen == 'f':
-        features.append('FEM')
-
-    cas = analysis.get('cas', 'na')
-    if cas == 'n':
-        features.append('NOM')
-    elif cas == 'g':
-        features.append('GEN')
-    elif cas == 'a':
-        features.append('ACC')
-
-    return features
-
-
-def extract_clitics(analysis: dict) -> list:
-    clitics = []
-    proclitic_display = {
-        'wa_conj': 'و', 'fa_conj': 'فـ', 'wa_part': 'و', 'fa_part': 'فـ',
-        'bi_prep': 'بـ', 'li_prep': 'لـ', 'ka_prep': 'كـ', 'li_conj': 'لـ',
-        'Al_det': 'الـ', 'la_emph': 'لـ', 'la_rc': 'لـ', 'sa_fut': 'سـ',
-        'ha_voc': 'ها',
-    }
-
-    for i in range(4):
-        prc = analysis.get(f'prc{i}', '0')
-        if prc and prc != '0' and prc != 'na':
-            if prc in proclitic_display:
-                clitics.append({'type': prc, 'display': proclitic_display[prc]})
-
-    enc0 = analysis.get('enc0', '0')
-    if enc0 and enc0 != '0' and enc0 != 'na':
-        enclitic_display = {
-            '1s_pron': 'ـيّ', '1p_pron': 'ـنا', '2ms_pron': 'ـكَ',
-            '2fs_pron': 'ـكِ', '2mp_pron': 'ـكم', '2fp_pron': 'ـكنّ',
-            '3ms_pron': 'ـه', '3fs_pron': 'ـها', '3mp_pron': 'ـهم',
-            '3fp_pron': 'ـهنّ', '3d_pron': 'ـهما',
-        }
-        if enc0 in enclitic_display:
-            clitics.append({'type': enc0, 'display': enclitic_display[enc0]})
-        else:
-            clitics.append({'type': enc0, 'display': enc0})
-
-    return clitics
 
 
 def is_marker(token: str) -> bool:
@@ -635,42 +603,15 @@ def _process_disambig_results(
     for result_idx, result in enumerate(disambig_results):
         chunk_idx = real_token_indices[result_idx]
         page_id = chunk_page_ids[chunk_idx]
-        selected, override_applied = select_analysis(result, overrides)
-        if override_applied:
+        analysis = result.analyses[0].analysis if result.analyses else None
+        following = disambig_results[result_idx + 1].word if result_idx + 1 < len(disambig_results) else None
+        token = apply_context(token_from(result.word, analysis, overrides, TABLES), following, TABLES)
+        tied = tied_readings(result.analyses, token, TABLES.patches)
+        if tied:
+            token["alt"] = tied
+        if token.get("src") == "override":
             overrides_applied += 1
-
-        if selected is not None:
-            raw_lemma = selected.get('lex', result.word)
-
-            if (override_applied
-                    and isinstance(selected.get('features'), list)
-                    and isinstance(selected.get('clitics'), list)):
-                features = selected['features']
-                clitics = selected['clitics']
-            else:
-                features = extract_features(selected)
-                clitics = extract_clitics(selected)
-
-            token_doc = {
-                "idx": len(page_tokens[page_id]),
-                "surface": result.word,
-                "lemma": strip_tashkil(raw_lemma),
-                "root": selected.get('root'),
-                "pos": selected.get('pos', 'UNK'),
-                "features": features,
-                "clitics": clitics,
-            }
-        else:
-            token_doc = {
-                "idx": len(page_tokens[page_id]),
-                "surface": result.word,
-                "lemma": strip_tashkil(result.word),
-                "root": None,
-                "pos": "UNK",
-                "features": [],
-                "clitics": [],
-            }
-        page_tokens[page_id].append(token_doc)
+        page_tokens[page_id].append({"idx": len(page_tokens[page_id]), **token})
     return overrides_applied
 
 def disambiguate_part(
@@ -784,7 +725,7 @@ def process_book(
 
     meta = metadata_lookup.get(book_id, {})
     if not meta:
-        msg = (f"WARNING: book id {book_id} not in metadata Excel, "
+        msg = (f"WARNING: book id {book_id} not in metadata/books.tsv, "
                f"falling back to raw JSON fields")
         if worker_id is not None:
             print(f"[W{worker_id}] {msg}")
@@ -793,7 +734,7 @@ def process_book(
 
     def excel_field(name: str, json_key: Optional[str] = None,
                     default=None):
-        """Excel wins; raw JSON falls back; default if neither has it.
+        """The books table wins; raw JSON falls back; default if neither has it.
         pandas reads empty cells as NaN, which we treat as missing."""
         if name in meta:
             v = meta[name]
@@ -805,14 +746,12 @@ def process_book(
     # The indexes read death_ah from metadata.db, not from this copy.
     title = excel_field('title')
 
-    # Missing, zero or negative (Shamela has -1) -> None.
+    # Missing or zero -> None. A negative year is before the Hijra.
     raw_death = excel_field('death_ah')
     try:
         death_ah = int(raw_death) if raw_death not in (None, '', 0, '0') \
             else None
     except (ValueError, TypeError):
-        death_ah = None
-    if death_ah is not None and death_ah < 0:
         death_ah = None
 
     stats = {
@@ -842,7 +781,11 @@ def process_book(
         t_bert = time.time() - t0
         stats['overrides_applied'] += part_overrides
         part_tokens = 0
-        for page_doc in page_docs:
+        # Contents-only entries (Shamela) go with their page. A page with no words is not
+        # written, so its entries go to the next page that is; any left go to the last.
+        position = {str(p.get('page_id')): n for n, p in enumerate(pages)}
+        waiting = [(n, p['toc_only']) for n, p in enumerate(pages) if p.get('toc_only')]
+        for doc_number, page_doc in enumerate(page_docs):
             tokens = page_doc['tokens']
             surface_text = " ".join(
                 normalize_token_for_search(t["surface"]) for t in tokens
@@ -864,6 +807,12 @@ def process_book(
                 "root_text": root_text,
                 "tokens": tokens,
             }
+            here = position.get(str(page_doc["page_id"]), 0)
+            last = doc_number == len(page_docs) - 1
+            due = [entries for n, entries in waiting if last or n <= here]
+            if due:
+                full_page_doc["toc_only"] = [e for entries in due for e in entries]
+                waiting = [] if last else [(n, entries) for n, entries in waiting if n > here]
             page_key = (part_idx, full_page_doc['page_id'])
             if page_key in seen_page_keys:
                 print(
@@ -963,18 +912,9 @@ def _convert_model_to_fp16(disambiguator) -> bool:
     return False
 
 
-def _init_bert(batch_size: int, use_fp16: bool = False):
-    import torch
-    from camel_tools.disambig.bert import BERTUnfactoredDisambiguator
-    d = BERTUnfactoredDisambiguator.pretrained(
-        model_name='msa',
-        top=1,
-        use_gpu=torch.cuda.is_available() and torch.cuda.device_count() > 0,
-        batch_size=batch_size,
-        ranking_cache_size=0,
-        pretrained_cache=False,
-        cache_size=100000,
-    )
+def _init_bert(batch_size: int, use_fp16: bool = False, overrides: Optional[dict] = None):
+    d = load_disambiguator(batch_size, keep_unanalysed=overrides or (), readings=TABLES.readings)
+    TABLES.lexicon = d.lexicon
     if use_fp16:
         # Converted now so the first predict() does not pay a CPU-to-GPU transfer.
         bert = d._model['unfactored']._model
@@ -1009,26 +949,12 @@ def production_worker(
     verbose: bool,
     call_pattern: str = CALL_PATTERN_SINGLE,
     use_fp16: bool = False,
+    log_file: Optional[Path] = None,
 ):
-    """Worker process: init BERT, load metadata + overrides, process books."""
+    """Worker process: load overrides, init BERT, load metadata, process books."""
     import filelock
-    fp16_tag = ', FP16' if use_fp16 else ''
-    print(f"[Worker {worker_id}] Initializing BERT (GPU{fp16_tag})...")
-    disambiguator = _init_bert(batch_size, use_fp16=use_fp16)
-    print(f"[Worker {worker_id}] BERT ready")
-
-    print(f"[Worker {worker_id}] Loading metadata from {metadata_excel}")
-    df = pd.read_excel(metadata_excel)
-    metadata_lookup: dict[int, dict] = {}
-    for _, row in df.iterrows():
-        try:
-            book_id = int(row['id'])
-        except (ValueError, TypeError):
-            continue
-        metadata_lookup[book_id] = row.to_dict()
-    print(f"[Worker {worker_id}] Metadata loaded: "
-          f"{len(metadata_lookup)} books")
-
+    log_to(log_file)
+    # Before BERT: a word with an override is never respelt by the analyzer.
     try:
         overrides = load_overrides(overrides_path)
     except Exception as e:
@@ -1039,6 +965,24 @@ def production_worker(
     else:
         print(f"[Worker {worker_id}] No overrides loaded "
               f"(path={overrides_path})")
+
+    fp16_tag = ', FP16' if use_fp16 else ''
+    print(f"[Worker {worker_id}] Initializing BERT (GPU{fp16_tag})...")
+    disambiguator = _init_bert(batch_size, use_fp16=use_fp16, overrides=overrides)
+    print(f"[Worker {worker_id}] BERT ready")
+
+    print(f"[Worker {worker_id}] Loading metadata from {metadata_excel}")
+    df = read_table(metadata_excel)
+    metadata_lookup: dict[int, dict] = {}
+    for _, row in df.iterrows():
+        try:
+            book_id = int(row['id'])
+        except (ValueError, TypeError):
+            continue
+        metadata_lookup[book_id] = row.to_dict()
+    print(f"[Worker {worker_id}] Metadata loaded: "
+          f"{len(metadata_lookup)} books")
+
     tokenize_pool = Pool(tokenize_workers) if tokenize_workers > 1 else None
     lock_file = progress_file.with_suffix('.lock')
     lock = filelock.FileLock(lock_file)
@@ -1092,7 +1036,7 @@ def production_worker(
                           f"(every {REINIT_EVERY_N_BOOKS} books)...")
                     del disambiguator
                     gc.collect()
-                    disambiguator = _init_bert(batch_size, use_fp16=use_fp16)
+                    disambiguator = _init_bert(batch_size, use_fp16=use_fp16, overrides=overrides)
                 with lock:
                     progress = load_progress(progress_file)
                     if book_name in progress.get('in_progress', []):
@@ -1242,7 +1186,10 @@ def process_books_parallel(
     verbose: bool = False,
     call_pattern: str = CALL_PATTERN_SINGLE,
     use_fp16: bool = False,
-):
+    log_file: Optional[Path] = None,
+) -> bool:
+    """One pass over the books not yet done. False if it was interrupted or
+    could not start, and should not be tried again."""
     progress = load_progress(progress_file)
     completed_set = set(progress['completed'])
     in_progress = set(progress.get('in_progress', []))
@@ -1259,7 +1206,7 @@ def process_books_parallel(
             remaining_books.append(book)
     if not remaining_books:
         print("All books already processed!")
-        return
+        return True
     progress['stats']['total_books'] = len(books)
     if not progress['stats']['start_time']:
         progress['stats']['start_time'] = datetime.now().isoformat()
@@ -1268,7 +1215,7 @@ def process_books_parallel(
         preview_overrides = load_overrides(overrides_path)
     except Exception as e:
         print(f"\nERROR loading overrides: {e}")
-        return
+        return False
     print(f"\n{'=' * 70}")
     print("PRODUCTION PROCESSING")
     print(f"{'=' * 70}")
@@ -1286,6 +1233,16 @@ def process_books_parallel(
     if call_pattern == CALL_PATTERN_BATCHED:
         print(f"Disambiguate group size:     {DISAMBIGUATE_GROUP_SIZE}")
     print(f"Reinit cadence:              every {REINIT_EVERY_N_BOOKS} books")
+    print(f"Morphology database:         {MORPH_DB}")
+    print(f"Root patches:                {len(TABLES.patches)}")
+    print(f"Supplement forms:            {len(TABLES.supplement):,}")
+    print(f"Names:                       {len(TABLES.names):,}")
+    print(f"Fixed readings (forms):      {len(TABLES.readings)} narrowed, {len(TABLES.context)} by context")
+    unrooted = sum(1 for a in preview_overrides.values()
+                   if a.get('root') and a.get('pos') not in ROOTLESS_POS and not is_root(a['root']))
+    if unrooted:
+        print(f"WARNING: {unrooted} overrides give a root that is not radicals "
+              f"(`#`, `O`, an undotted stem); they will be stored without a root")
     print(f"Overrides loaded:            {len(preview_overrides)}")
     print(f"Override path:               {overrides_path}")
     print(f"orjson available:            {HAS_ORJSON}")
@@ -1314,6 +1271,7 @@ def process_books_parallel(
                 verbose,
                 call_pattern,
                 use_fp16,
+                log_file,
             ),
         )
         p.start()
@@ -1328,6 +1286,7 @@ def process_books_parallel(
     total_pages = progress['stats']['total_pages']
     total_overrides = progress['stats'].get('total_overrides_applied', 0)
     books_this_session = len(remaining_books)
+    interrupted = False
     try:
         while any(p.is_alive() for p in workers):
             try:
@@ -1383,6 +1342,7 @@ def process_books_parallel(
             except Exception:
                 continue
     except KeyboardInterrupt:
+        interrupted = True
         print("\n\nInterrupted! Waiting for workers to finish current books...")
         while not book_queue.empty():
             try:
@@ -1410,6 +1370,7 @@ def process_books_parallel(
     if elapsed > 0:
         print(f"Speed:   {session_tokens / elapsed:,.0f} tok/s")
     print(f"{'=' * 70}")
+    return not interrupted
 
 def main():
     parser = argparse.ArgumentParser(
@@ -1463,8 +1424,8 @@ Examples:
         '--metadata',
         type=str,
         default=str(METADATA),
-        help='Metadata Excel, used to number the books '
-             '(default: metadata/metadata.xlsx)',
+        help='The books table, used to number the books '
+             '(default: metadata/books.tsv)',
     )
     parser.add_argument(
         '--overrides',
@@ -1473,6 +1434,14 @@ Examples:
         help='Path to morphology override JSON (default: morph_overrides.json)',
     )
 
+    parser.add_argument(
+        '--log-file', type=str, default=None,
+        help='Everything printed is also written here with the time '
+             '(default: beside the progress file, ending .log)')
+    parser.add_argument(
+        '--passes', type=int, default=5,
+        help='Books left undone by a pass (an error, a worker that died) are '
+             'tried again, up to this many passes (default: 5)')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--reset', action='store_true')
     parser.add_argument('--status', action='store_true')
@@ -1499,7 +1468,7 @@ Examples:
     overrides_path = resolve_path(args.overrides)
     metadata_excel = resolve_path(args.metadata)
     if not metadata_excel.exists():
-        print(f"FATAL: metadata Excel not found at {metadata_excel}")
+        print(f"FATAL: books table not found at {metadata_excel}")
         return
 
     if args.status:
@@ -1572,7 +1541,7 @@ Examples:
     elif args.date_min > 0 or args.date_max < 9999:
         books = find_books_by_date_range(
             raw_dir, args.date_min, args.date_max,
-            metadata_df=pd.read_excel(metadata_excel),
+            metadata_df=read_table(metadata_excel),
         )
         print(f"Found {len(books)} books in date range "
               f"{args.date_min}-{args.date_max}")
@@ -1641,20 +1610,48 @@ Examples:
               "Install with: pip install filelock")
         return
 
-    process_books_parallel(
-        books=books,
-        output_base=output_base,
-        progress_file=progress_file,
-        raw_dir=raw_dir,
-        overrides_path=overrides_path,
-        metadata_excel=metadata_excel,
-        num_processes=args.processes,
-        tokenize_workers=args.tokenize_workers,
-        batch_size=args.batch_size,
-        verbose=args.verbose,
-        call_pattern=args.call_pattern,
-        use_fp16=args.fp16,
-    )
+    log_file = (resolve_path(args.log_file) if args.log_file
+                else progress_file.with_suffix('.log'))
+    log_to(log_file)
+    print(f"Log: {log_file}")
+
+    def done() -> int:
+        completed = set(load_progress(progress_file)['completed'])
+        return sum(1 for b in books if b.name in completed)
+
+    left = len(books)
+    for attempt in range(1, args.passes + 1):
+        before = done()
+        went_on = process_books_parallel(
+            books=books,
+            output_base=output_base,
+            progress_file=progress_file,
+            raw_dir=raw_dir,
+            overrides_path=overrides_path,
+            metadata_excel=metadata_excel,
+            num_processes=args.processes,
+            tokenize_workers=args.tokenize_workers,
+            batch_size=args.batch_size,
+            verbose=args.verbose,
+            call_pattern=args.call_pattern,
+            use_fp16=args.fp16,
+            log_file=log_file,
+        )
+        after = done()
+        left = len(books) - after
+        if left == 0:
+            return
+        if not went_on:
+            print(f"Stopped with {left} books left. Run the same command to carry on.")
+            sys.exit(1)
+        if after == before:
+            print(f"A pass finished none of the {left} books left; "
+                  f"see the errors above. Not trying again.")
+            sys.exit(1)
+        if attempt < args.passes:
+            print(f"{left} books not done after pass {attempt}; trying them again.")
+    print(f"{left} books still not done after {args.passes} passes.")
+    sys.exit(1)
 
 
 def test_newline_insertion():

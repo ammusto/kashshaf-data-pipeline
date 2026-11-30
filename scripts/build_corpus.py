@@ -5,6 +5,7 @@
     python scripts/build_corpus.py 1.0.0 --books 7548 7549   # only these books
     python scripts/build_corpus.py 1.0.0 --from indexer      # skip ahead
     python scripts/build_corpus.py 1.0.0 --list              # what would run
+    python scripts/build_corpus.py 1.0.0 --from sqlite --processed data/processed-applied
 """
 import argparse
 import json
@@ -15,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from settings import DATA, METADATA
+from metadata_tables import read_table
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -76,12 +78,12 @@ def binary(name: str) -> Path:
 
 
 def check_metadata(path: Path = METADATA) -> list[str]:
-    """What is wrong with metadata.xlsx, as a list of messages; empty if nothing."""
+    """What is wrong with books.tsv, as a list of messages; empty if nothing."""
     import pandas as pd
 
     if not path.exists():
         return [f"{path} not found: run scripts/collect_metadata.py first"]
-    df = pd.read_excel(path, dtype=str, keep_default_na=False)
+    df = read_table(path, dtype=str, keep_default_na=False)
     problems = [f"missing column `{c}`" for c in COLUMNS if c not in df.columns]
     if problems:
         return problems
@@ -117,8 +119,8 @@ def stage_check(a, out: Path) -> None:
     for p in problems:
         print(f"  {p}")
     if problems:
-        die(f"metadata/metadata.xlsx is not ready ({len(problems)} problem(s)); see README.md, stage 2")
-    log("  metadata.xlsx is ready")
+        die(f"metadata/books.tsv is not ready ({len(problems)} problem(s)); see README.md, stage 2")
+    log("  books.tsv is ready")
 
 
 def stage_pipeline(a, out: Path) -> None:
@@ -136,11 +138,11 @@ def canonical_files(book_ids: list[int]) -> list[Path]:
     """data/canonical/<corpus>.<original_id>.json for each book id."""
     import pandas as pd
 
-    m = pd.read_excel(METADATA, dtype=str, keep_default_na=False).set_index("id")
+    m = read_table(METADATA, dtype=str, keep_default_na=False).set_index("id")
     files = []
     for b in book_ids:
         if str(b) not in m.index:
-            die(f"book {b} is not in metadata.xlsx")
+            die(f"book {b} is not in books.tsv")
         r = m.loc[str(b)]
         files.append(DATA / "canonical" / f"{r['corpus']}.{r['original_id']}.json")
     return files
@@ -149,7 +151,7 @@ def canonical_files(book_ids: list[int]) -> list[Path]:
 def stage_process_batch(a, out: Path) -> None:
     base = [PY, SCRIPTS / "process_batch.py",
             "--input-dir", DATA / "canonical",
-            "--output-dir", DATA / "processed",
+            "--output-dir", a.processed,
             "--metadata", METADATA]
     if a.books:
         for f in canonical_files(a.books):
@@ -160,7 +162,7 @@ def stage_process_batch(a, out: Path) -> None:
 
 def stage_sqlite(a, out: Path) -> None:
     base = [PY, SCRIPTS / "build_sqlite_tokens.py", "--data-dir", out,
-            "--jsonl-dir", DATA / "processed"]
+            "--jsonl-dir", a.processed]
     run(base + ["--load-metadata", "--corpus-version", a.version])
     if a.books:
         run(base + ["--add", "--books"] + [str(b) for b in a.books] +
@@ -176,13 +178,13 @@ def stage_metadata(a, out: Path) -> None:
     if not (out / "corpus.db").exists():
         die(f"{out} has no corpus.db: build the corpus before reloading its metadata")
     run([PY, SCRIPTS / "build_sqlite_tokens.py", "--data-dir", out,
-         "--jsonl-dir", DATA / "processed",
+         "--jsonl-dir", a.processed,
          "--load-metadata", "--keep-corpus-db", "--corpus-version", a.version])
 
 
 def stage_indexer(a, out: Path) -> None:
     run([binary("kashshaf-indexer"), "--rebuild", "--compound", "--keep-root-text",
-         "--input", DATA / "processed",
+         "--input", a.processed,
          "--corpus-db", out / "corpus.db",
          "--metadata-db", out / "metadata.db",
          "--index", out / "tantivy_index",
@@ -201,7 +203,7 @@ def stage_boundary(a, out: Path) -> None:
 
 def stage_toc(a, out: Path) -> None:
     run([PY, SCRIPTS / "build_toc.py",
-         "--jsonl-dir", DATA / "processed",
+         "--jsonl-dir", a.processed,
          "--out", out / "toc.db",
          "--corpus-db", out / "corpus.db"])
 
@@ -233,6 +235,9 @@ def main() -> int:
     ap.add_argument("--force", action="store_true", help="ignore the checkpoint")
     ap.add_argument("--list", action="store_true", help="print the plan and stop")
     ap.add_argument("--cleaner", choices=["v1", "v2"], default="v2")
+    ap.add_argument("--processed", type=Path, default=DATA / "processed",
+                    help="the folder of tagged books to build from (default data/processed), "
+                         "e.g. the output of apply_lists.py --output-dir")
     a = ap.parse_args()
 
     out = DATA / "build" / a.version

@@ -31,7 +31,7 @@ fn schema() -> Schema {
     b.add_u64_field("len_right", FAST | STORED);
     // Maps a left-side position back: `page_len_left - SIDE + pos`.
     b.add_u64_field("page_len_left", FAST | STORED);
-    b.add_u64_field("death_ah", FAST);
+    b.add_i64_field("death_ah", FAST);
     let positional = TextOptions::default().set_indexing_options(
         TextFieldIndexing::default()
             .set_tokenizer("whitespace")
@@ -53,7 +53,7 @@ fn triple_term(t: u32) -> String {
 
 struct Book {
     id: u64,
-    death_ah: Option<u64>,
+    death_ah: Option<i64>,
 }
 
 fn books_in_reading_order(metadata_db: &Path) -> Result<Vec<Book>> {
@@ -64,11 +64,11 @@ fn books_in_reading_order(metadata_db: &Path) -> Result<Vec<Book>> {
         .query_map([], |r| {
             Ok(Book {
                 id: r.get::<_, i64>(0)? as u64,
-                death_ah: r.get::<_, Option<i64>>(1)?.map(|v| v as u64),
+                death_ah: r.get::<_, Option<i64>>(1)?,
             })
         })?
         .collect::<std::result::Result<_, _>>()?;
-    books.sort_by_key(|b| (b.death_ah.unwrap_or(u64::MAX), b.id));
+    books.sort_by_key(|b| (b.death_ah.unwrap_or(i64::MAX), b.id));
     Ok(books)
 }
 
@@ -293,7 +293,7 @@ fn build(o: &BuildOptions) -> Result<()> {
                 d.add_text(f_roots, &roots);
             }
             if let Some(v) = book.death_ah {
-                d.add_u64(f_death, v);
+                d.add_i64(f_death, v);
             }
             writer.add_document(d)?;
             docs += 1;
@@ -367,12 +367,12 @@ fn positions_in_doc(inverted: &tantivy::InvertedIndexReader, term: &Term, doc: u
     out
 }
 
-fn death_years(searcher: &tantivy::Searcher, name: &str, failures: &mut Vec<String>) -> Result<HashMap<u64, Option<u64>>> {
-    let mut years: HashMap<u64, Option<u64>> = HashMap::new();
+fn death_years(searcher: &tantivy::Searcher, name: &str, failures: &mut Vec<String>) -> Result<HashMap<u64, Option<i64>>> {
+    let mut years: HashMap<u64, Option<i64>> = HashMap::new();
     for seg in searcher.segment_readers() {
         let ff = seg.fast_fields();
         let text = ff.u64("text_id")?;
-        let death = ff.u64("death_ah")?;
+        let death = ff.i64("death_ah")?;
         for d in 0..seg.max_doc() {
             let (book, year) = (text.first(d).unwrap_or(0), death.first(d));
             if let Some(prev) = years.insert(book, year) {
@@ -440,7 +440,7 @@ fn check(index_path: &Path, corpus_db: &Path, main_index: &Path, sample: usize) 
     let schema = index.schema();
     let f_tokens = schema.get_field("tokens")?;
     let mut checked = 0usize;
-    let mut last_key: Option<(u64, u64, u64, u64)> = None;
+    let mut last_key: Option<(i64, u64, u64, u64)> = None;
     for seg in searcher.segment_readers() {
         let ff = seg.fast_fields();
         let text = ff.u64("text_id")?;
@@ -451,7 +451,7 @@ fn check(index_path: &Path, corpus_db: &Path, main_index: &Path, sample: usize) 
         let len_l = ff.u64("len_left")?;
         let len_r = ff.u64("len_right")?;
         let page_len_l = ff.u64("page_len_left")?;
-        let death = ff.u64("death_ah")?;
+        let death = ff.i64("death_ah")?;
         let inverted = seg.inverted_index(f_tokens)?;
         let n = seg.max_doc();
         let step = (n as usize / sample.max(1)).max(1) as u32;
@@ -464,7 +464,7 @@ fn check(index_path: &Path, corpus_db: &Path, main_index: &Path, sample: usize) 
                 part_r.first(d).unwrap_or(0),
                 page_r.first(d).unwrap_or(0),
             );
-            let key = (death.first(d).unwrap_or(u64::MAX), b, lp, lg);
+            let key = (death.first(d).unwrap_or(i64::MAX), b, lp, lg);
             if let Some(prev) = last_key {
                 if key < prev {
                     failures.push(format!("doc {} is out of reading order ({:?} after {:?})", d, key, prev));
