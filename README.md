@@ -281,16 +281,7 @@ python scripts\correct_database.py data\morphology\camel_morph_msa_v1.0.db data\
 
 `morph_readings.json` fixes the reading of words the tagger habitually gets wrong. It keeps the tagger from reading `ابي`, `ابو` and `ابا` as proper names, turns `ابي` into the name `أبي` before `بن`, and names the lemma that wins a tie for 23 words such as `الاخرة`.
 
-### Growing the lists
-
-The lists can grow after the corpus has been tagged. A token the database had
-no entry for keeps BERT's prediction, so it can be decided again without the
-model:
-
-```
-python scripts\apply_lists.py --report
-python scripts\apply_lists.py --output-dir data\processed-next
-```
+### Editing the word lists
 
 The two lists, `morph_supplement.tsv` and `morph_names.tsv`, are plain files:
 add, correct or remove rows in a text editor. Each file's header describes its
@@ -304,7 +295,16 @@ It writes `data/lists/words.tsv`: every distinct word with its count, how often
 it stands where names stand, and whether the database has an entry for it. The
 rows marked `none` are the candidates, most frequent first.
 
-`--report` on `apply_lists.py` counts what would change and writes nothing. The second form
+An edited list can be applied to a corpus that is already tagged. A token the
+database had no entry for keeps BERT's prediction, so it is decided again
+without the model:
+
+```
+python scripts\apply_lists.py --report
+python scripts\apply_lists.py --output-dir data\processed-next
+```
+
+`--report` counts what would change and writes nothing. The second form
 writes every book to a new folder with the lists applied; build the databases
 and indices from that folder. Tokens that came from the database, and the
 number of tokens on every page, never change.
