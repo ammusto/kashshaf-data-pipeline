@@ -320,9 +320,7 @@ so `check_canonical.py` reports it.
 
 Both override files apply only to a word the database has no entry for, and the hand-written file takes precedence. The result is one JSONL file per book, named by its `id`, with one line per page.
 
-This stage takes some time. With six processes it handles about 5,000 to 14,000 words a
-second depending on the text (unvowelled OpenITI texts are the slowest), which is about two days for the
-entire Kashshāf corpus of roughly 1.2B words on a 6-core CPU and one 12 GB GPU. It records its
+This stage takes some time. It records its
 progress in `data/processing_progress.json`, so an interrupted run continues from
 where it stopped: run the same command again. Everything it prints also goes to
 `data/processing_progress.log` with the time (`--log-file` to move it). A book
