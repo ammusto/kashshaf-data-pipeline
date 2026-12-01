@@ -445,24 +445,7 @@ def test_a_hand_row_without_pos_is_a_noun_or_an_adjective():
     assert m.resolve_unknown("يتعاطا", {"pos": "verb", "features": []}, {}, tables)["pos"] == "verb"    # derived
 
 
-def test_generated_names_that_are_another_row_with_something_in_front_are_left_out():
-    import grow_lists as g
-    count = {"البلقيني": 900, "لقيني": 40, "للعيص": 30, "عيص": 500, "برسباي": 300, "رسباي": 2,
-             "كمراسيل": 70, "مراسيل": 9000, "كيخسر": 10, "يخسر": 400}.get
-    names = {n: n for n in "المنكدر منكدر للعيص عيص بلقيني لقيني برسباي رسباي كمراسيل كيخسر القالي قالي".split()}
-    supplement = {"مراسيل": ("مراسيل", "ر.س.ل", "", "derived"), "يخسر": ("خسر", "خ.س.ر", "", "derived")}
-    dropped = g.prefixed_names(names, {"القالي"}, supplement, lambda w: count(w, 0))
-    assert dropped == {"المنكدر": "منكدر", "للعيص": "عيص", "كمراسيل": "مراسيل"}
-
-
-def test_a_root_only_the_root_file_has():
-    import grow_lists as g
-    known = {"ك.ت.ب"}
-    assert g.file_only_root("ذمول", {"ذ.م.ل"}, known) == "ذ.م.ل"
-    assert g.file_only_root("ذمول", {"ذ.م.ل", "ذ.و.ل"}, known) is None      # several roots: none is chosen
-    assert g.file_only_root("مكتوب", {"ك.ت.ب"}, known) is None              # the database has it: a derived row
-    assert g.file_only_root("الفئ", {"ل.ف.أ"}, known) is None               # the ل is the article's
-    assert g.file_only_root("هاذا", {"ه.ذ.ذ"}, known) is None               # listed as wrong
+def test_an_unattested_row_answers_only_when_nothing_else_does():
     tables = m.Tables(supplement={"ذمول": ("ذمول", "ذ.م.ل", "", "unattested")})
     token = m.resolve_unknown("وذمول", {"pos": "verb", "features": []}, {}, tables)
     assert (token["src"], token["root"], token["pos"]) == ("unattested", "ذ.م.ل", "verb")
@@ -491,59 +474,6 @@ def test_a_name_listed_whole_comes_before_a_stripped_supplement_word():
     tables = m.Tables(supplement={"كيع": ("كيع", "ك.و.ع", "", "derived")}, names={"وكيع": "وكيع"})
     assert m.resolve_unknown("وكيع", NOUN, {}, tables)["src"] == "name"
     assert m.resolve_unknown("فوكيع", NOUN, {}, tables)["src"] == "name"
-
-
-# ---------------------------------------------------------------------
-# Filling the lists from the survey
-# ---------------------------------------------------------------------
-def _survey(words, roots, known):
-    import grow_lists as g
-    survey = g.Survey({w: (*row, "none") for w, row in words.items()}, roots, known, analyzer=None)
-    survey.find_names()
-    survey.find_nisbas()
-    survey.find_derived()
-    return survey
-
-
-def test_root_letters_must_be_in_the_word_in_order():
-    import grow_lists as g
-    assert g.letters_in_order("ح.ذ.ف", "محذوف") and g.letters_in_order("د.ل.ل", "مستدل")
-    assert g.letters_in_order("ن.ج.و", "استنجاء") and not g.letters_in_order("ب.ر.س", "سرب")
-
-
-def test_survey_sorts_names_nisbas_and_words_with_a_root():
-    words = {                    # count, after بن, after ابو, after حدثنا, before بن, noun_prop, verb
-        "قتيبة": (100, 60, 0, 30, 5, 100, 0), "وقتيبة": (10, 5, 0, 0, 0, 10, 0),
-        "الطحاوي": (50, 0, 0, 2, 0, 50, 0), "والطحاوي": (5, 0, 0, 0, 0, 5, 0),
-        "المستوفي": (9, 0, 0, 0, 0, 9, 0),
-        "المحذوف": (40, 0, 0, 0, 0, 40, 0), "محذوف": (80, 0, 0, 0, 0, 80, 0), "محذوفا": (7, 0, 0, 0, 0, 7, 0),
-        "بيبرس": (30, 1, 0, 0, 0, 30, 0), "دارد": (20, 0, 0, 0, 0, 20, 0),
-    }
-    roots = {"قتيبة": {"ق.ت.ب"}, "محذوف": {"ح.ذ.ف"}, "محذوفا": {"ح.ذ.ف"}, "مستوفي": {"و.ف.ي"},
-             "يبرس": {"ب.ر.س"}, "دارد": {"د.ر.د"}}
-    survey = _survey(words, roots, {"ق.ت.ب", "ح.ذ.ف", "و.ف.ي", "ب.ر.س", "د.ر.د"})
-    assert survey.names == {"قتيبة": "position", "طحاوي": "nisba"}
-    assert survey.derived == {"محذوف": ("محذوف", "ح.ذ.ف"), "مستوفي": ("مستوفي", "و.ف.ي")}
-
-
-def test_rows_written_by_hand_survive_a_rewrite(tmp_path):
-    import grow_lists as g
-    path = tmp_path / "names.tsv"
-    path.write_text("# header\nاصبهان\n" + g.MARKER + "\nقديم\n", encoding="utf-8")
-    assert g.kept_forms(path) == {"اصبهان"}
-    g.write_list(path, [("قتيبة",), ("وكيع",)])
-    assert path.read_text(encoding="utf-8").splitlines() == ["# header", "اصبهان", g.MARKER, "قتيبة", "وكيع"]
-
-
-def test_keeping_the_supplement_keeps_its_words_out_of_the_names():
-    # المستوفي ends in ي and takes the article, as a nisba does; the supplement has it.
-    words = {"المستوفي": (9, 0, 0, 0, 0, 9, 0), "الطحاوي": (50, 0, 0, 2, 0, 50, 0)}
-    import grow_lists as g
-    survey = g.Survey({w: (*row, "none") for w, row in words.items()}, {}, set(), analyzer=None)
-    survey.derived["مستوفي"] = ("مستوفي", "و.ف.ي")
-    survey.find_names()
-    survey.find_nisbas()
-    assert survey.names == {"طحاوي": "nisba"}
 
 
 # ---------------------------------------------------------------------

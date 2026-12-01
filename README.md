@@ -292,19 +292,17 @@ python scripts\apply_lists.py --report
 python scripts\apply_lists.py --output-dir data\processed-next
 ```
 
-The lists themselves are filled from a survey of the tagged corpus:
+The two lists, `morph_supplement.tsv` and `morph_names.tsv`, are plain files:
+add, correct or remove rows in a text editor. Each file's header describes its
+columns. To see which words most need a row:
 
 ```
 python scripts\survey_words.py
-python scripts\grow_lists.py --report
-python scripts\grow_lists.py --roots-dir <folder of word#root files>
 ```
 
-`survey_words.py` lists every distinct word with its count, how often it stands
-where names stand, and whether the database has an entry for it. `grow_lists.py`
-turns the words with no entry into name rows (by position, and nisbas) and,
-given a word-to-root list, into `derived` supplement rows. Rows you write above
-the marker line in either file are kept and take precedence.
+It writes `data/lists/words.tsv`: every distinct word with its count, how often
+it stands where names stand, and whether the database has an entry for it. The
+rows marked `none` are the candidates, most frequent first.
 
 `--report` on `apply_lists.py` counts what would change and writes nothing. The second form
 writes every book to a new folder with the lists applied; build the databases

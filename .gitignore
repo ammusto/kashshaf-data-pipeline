@@ -14,6 +14,9 @@ config.toml
 scripts/publish_corpus.py
 scripts/generate_manifest.py
 scripts/build_triples_sidecar.py
+# The script that first filled the word lists, and its tests: the lists are edited by hand now.
+scripts/grow_lists.py
+tests/test_grow_lists.py
 # Working notes and the workbook the metadata tables were made from: kept locally.
 docs/MORPHOLOGY_REVISION.md
 docs/TODO_5.0.0.md
